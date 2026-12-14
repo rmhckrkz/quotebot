@@ -1,0 +1,8 @@
+# TEST REQUEST (assumed): built from the Exclusive Networks quote.
+rfq_id: RFQ-TEST-002
+customer: Saadeddin
+end_customer: Saadeddin
+lines:
+  - {sku: FortiGate-40F,  description: FortiCare Premium + updates co-term renewal, qty: 106, end: 2032-09-10}
+  - {sku: FortiGate-601E, description: Bundle co-term renewal, qty: 2, end: 2032-02-13}
+  - {sku: FortiGate-101F, description: Bundle co-term renewal, qty: 5, end: 2031-04-16}

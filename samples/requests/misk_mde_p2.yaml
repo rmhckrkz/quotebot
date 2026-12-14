@@ -1,0 +1,7 @@
+# TEST REQUEST (assumed): client asked for MDE P2 for 1,000 users, 1 year.
+rfq_id: RFQ-TEST-003
+customer: Misk Schools
+end_customer: Misk Schools
+term: P1Y
+lines:
+  - {description: Microsoft Defender for Endpoint Plan 2 Education, qty: 1000}

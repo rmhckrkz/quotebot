@@ -1,0 +1,81 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "0.1.0",
+  "id": "c2aae0b3-0433-4354-aaff-a2f969e55588",
+  "developer": {
+    "name": "SAT Microsystems",
+    "websiteUrl": "https://satmz.com",
+    "privacyUrl": "https://satmz.com",
+    "termsOfUseUrl": "https://satmz.com"
+  },
+  "name": {
+    "short": "QuoteBot",
+    "full": "SAT QuoteBot - vendor quote check and Zoho estimates"
+  },
+  "description": {
+    "short": "Checks vendor quotes against client requests and drafts Zoho estimates.",
+    "full": "QuoteBot opens a thread per RFQ in the Procurement channel, reads client requests and vendor quotes, checks them line by line, applies margin rules after approval and creates draft estimates in Zoho."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#C41E3A",
+  "bots": [
+    {
+      "botId": "c2aae0b3-0433-4354-aaff-a2f969e55588",
+      "scopes": [
+        "team",
+        "personal"
+      ],
+      "supportsFiles": true,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": [
+            "team",
+            "personal"
+          ],
+          "commands": [
+            {
+              "title": "new RFQ",
+              "description": "Start a new RFQ thread (attach the client request)"
+            },
+            {
+              "title": "status",
+              "description": "Status of an RFQ, e.g. status 0142"
+            },
+            {
+              "title": "pending",
+              "description": "RFQs waiting on a decision"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": [
+    "identity",
+    "messageTeamMembers"
+  ],
+  "validDomains": [],
+  "webApplicationInfo": {
+    "id": "c2aae0b3-0433-4354-aaff-a2f969e55588",
+    "resource": "api://botid-c2aae0b3-0433-4354-aaff-a2f969e55588"
+  },
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {
+          "name": "ChannelMessage.Read.Group",
+          "type": "Application"
+        },
+        {
+          "name": "TeamSettings.Read.Group",
+          "type": "Application"
+        }
+      ]
+    }
+  }
+}

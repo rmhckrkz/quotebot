@@ -1,0 +1,81 @@
+"""Zoho client against a fake Zoho API, and the AI reader's result mapping (no real API calls)."""
+import asyncio
+import socket
+from decimal import Decimal
+from pathlib import Path
+
+from aiohttp import web
+
+from quotebot.ai_extract import Extractor
+from quotebot.bot.config import Config
+from quotebot.matcher import check
+from quotebot.parsers import read_quote
+from quotebot.pricing import MarginRules, build_estimate
+from quotebot.requests import load_request
+from quotebot.zoho import ZohoClient
+
+S = Path(__file__).parent.parent / "samples"
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+def test_zoho_create_estimate():
+    got = {}
+
+    async def token(req):
+        assert req.query["grant_type"] == "refresh_token"
+        return web.json_response({"access_token": "tok", "expires_in": 3600})
+
+    async def contacts(req):
+        assert req.headers["Authorization"] == "Zoho-oauthtoken tok" and req.query["organization_id"] == "org1"
+        return web.json_response({"code": 0, "contacts": [{"contact_id": "c1", "contact_name": "Saadeddin"}]})
+
+    async def items(req):
+        return web.json_response({"code": 0, "items": []})
+
+    async def estimates(req):
+        got["body"] = await req.json()
+        return web.json_response({"code": 0, "estimate": {"estimate_id": "e1", "estimate_number": "EST-000248"}})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/oauth/v2/token", token)
+        app.router.add_get("/books/v3/contacts", contacts)
+        app.router.add_get("/books/v3/items", items)
+        app.router.add_post("/books/v3/estimates", estimates)
+        port = free_port()
+        r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+        cfg = Config(zoho_client_id="id", zoho_client_secret="s", zoho_refresh_token="rt", zoho_org_id="org1",
+                     zoho_tax_id="tax15")
+        z = ZohoClient(cfg)
+        z.api, z.accounts = f"http://127.0.0.1:{port}/books/v3", f"http://127.0.0.1:{port}"
+        req = load_request(str(S / "requests/saadeddin_fortinet_coterm.yaml"))
+        q = read_quote(str(S / "quotes/exclusive_fortinet_EXN-NM-FNR-031226-405.pdf"))
+        est = build_estimate(check(req, q), MarginRules(default_pct=Decimal(10)))
+        out = await z.create_estimate(req, q, est)
+        await r.cleanup()
+        return out
+
+    est_id, est_no, url = asyncio.run(run())
+    assert est_no == "EST-000248"
+    b = got["body"]
+    assert b["customer_id"] == "c1" and len(b["line_items"]) == 3
+    assert b["line_items"][0]["name"] == "COTERM-8169340-1" and b["line_items"][0]["tax_id"] == "tax15"
+    assert b["line_items"][0]["rate"] == 329430.17
+
+
+def test_ai_quote_mapping(monkeypatch):
+    fake = {"vendor": "Ingram Micro", "ref": "Q-77", "valid_until": "2026-12-31", "currency": "sar",
+            "subtotal": 1000, "lines": [{"sku": "SFP-10G-SR", "description": "10G SR optic", "qty": 4,
+                                         "unit_price": 250, "end_customer": "Lana Logistics"}],
+            "conditions": ["50% advance"]}
+    ex = Extractor("sk-test", "m")
+
+    async def fake_call(*a, **k):
+        return fake
+    monkeypatch.setattr(ex, "_call", fake_call)
+    q = asyncio.run(ex.extract_quote(str(S / "requests/misk_mde_p2.yaml")))
+    assert q.currency == "SAR" and q.lines[0].unit_cost == Decimal("250") and q.lines[0].qty == 4
+    assert q.computed_subtotal == q.subtotal and q.conditions == ["50% advance"]

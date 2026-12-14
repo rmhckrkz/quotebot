@@ -1,0 +1,14 @@
+openpyxl>=3.1
+pdfplumber>=0.11
+python-dateutil>=2.8
+PyYAML>=6.0
+beautifulsoup4>=4.12
+python-docx>=1.1
+aiohttp>=3.10
+SQLAlchemy>=2.0
+psycopg[binary]>=3.2
+anthropic>=0.40
+microsoft-agents-hosting-aiohttp>=1.10
+microsoft-agents-authentication-msal>=1.10
+microsoft-agents-activity>=1.10
+pytest>=8

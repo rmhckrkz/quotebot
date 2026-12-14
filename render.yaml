@@ -1,0 +1,32 @@
+# Render Blueprint for QuoteBot (Dashboard > New > Blueprint > pick this repo)
+services:
+  - type: web
+    name: quotebot
+    runtime: docker
+    plan: starter            # always on; the Free plan sleeps and Teams would time out
+    region: frankfurt
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: quotebot-db
+          property: connectionString
+      - key: CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID
+        value: c2aae0b3-0433-4354-aaff-a2f969e55588
+      - key: CONNECTIONS__SERVICE_CONNECTION__SETTINGS__TENANTID
+        value: f7782b85-e244-41cc-9cb9-3663f3e4b868
+      - key: CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTSECRET
+        sync: false          # you paste the bot's client secret in the Render dashboard
+      - key: APPROVERS
+        value: 3791e53d-93d6-415b-ada5-6868d7b001ff
+      - key: ANTHROPIC_API_KEY
+        sync: false          # optional: leave empty to use only the fixed readers
+      - key: FILES_DIR
+        value: /tmp/quotebot
+
+databases:
+  - name: quotebot-db
+    plan: free               # pilot; expires after 30 days unless upgraded to a paid plan
+    region: frankfurt
+    databaseName: quotebot
+    user: quotebot

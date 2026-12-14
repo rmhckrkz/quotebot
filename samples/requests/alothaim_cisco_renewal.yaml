@@ -1,0 +1,17 @@
+# TEST REQUEST (assumed): built from the Westcon quote to exercise the check.
+# Replace with the real Al-Othaim request when available.
+rfq_id: RFQ-TEST-001
+customer: Abdullah Al-Othaim Markets Company
+end_customer: Al-Othaim
+end_customer_aliases: [Al Othaim Markets]
+term: P1Y
+lines:
+  - {sku: C9200-48P-E,    description: SNTC 8x5xNBD renewal, qty: 34}
+  - {sku: C9200-DNA-E-48, description: DNA Essentials renewal, qty: 34}
+  - {sku: C9300-24U-E,    description: SNTC 8x5xNBD renewal, qty: 2}
+  - {sku: C9300-DNA-E-24, description: DNA Essentials renewal, qty: 2}
+  - {sku: C9500-24X-E,    description: SNTC 8x5xNBD renewal, qty: 1}
+  - {sku: C9500-DNA-16X-E, description: DNA Essentials renewal, qty: 1}
+  - {sku: C9800-L-C-K9,   description: SNTC renewal, qty: 2}
+  - {sku: DN2-HW-APL,     description: L1 NBD support renewal, qty: 1}
+  - {sku: ISR4331/K9,     description: SNTC renewal, qty: 1}
