@@ -19,9 +19,29 @@ WEBAPP="${WEBAPP:-quotebot-$SUFFIX}"
 STATE="$HOME/.quotebot"; mkdir -p "$STATE"; chmod 700 "$STATE"
 
 echo "== Subscription: $(az account show --query "[name, subscriptionPolicies.quotaId]" -o tsv | tr '\n' ' ')"
+for p in Microsoft.DBforPostgreSQL Microsoft.Web Microsoft.BotService; do az provider register -n "$p" --wait >/dev/null; done
+
+echo "== 0/5 Resource group, bot identity and Azure Bot"
+if [ "$(az group show -n "$RG" --query properties.provisioningState -o tsv 2>/dev/null)" = "Deleting" ]; then
+  echo "   $RG is still being deleted, waiting..."
+  az group wait -n "$RG" --deleted
+fi
+if [ "$(az group exists -n "$RG")" != "true" ]; then
+  az group create -n "$RG" -l "$LOC" -o none
+fi
+if ! az ad app show --id "$APP_ID" >/dev/null 2>&1; then
+  echo "   App registration $APP_ID not found, creating a new one"
+  APP_ID="$(az ad app create --display-name "$BOT_NAME" --sign-in-audience AzureADMyOrg --query appId -o tsv)"
+  rm -f "$STATE/botsecret"
+fi
+echo "$APP_ID" > "$STATE/appid"
+if ! az bot show -g "$RG" -n "$BOT_NAME" >/dev/null 2>&1; then
+  az bot create -g "$RG" -n "$BOT_NAME" --app-type SingleTenant --appid "$APP_ID" --tenant-id "$TENANT_ID" \
+    --sku F0 -o none
+fi
+az bot msteams show -g "$RG" -n "$BOT_NAME" >/dev/null 2>&1 || az bot msteams create -g "$RG" -n "$BOT_NAME" -o none
+
 echo "== 1/5 PostgreSQL database ($PG in $LOC)"
-az provider register -n Microsoft.DBforPostgreSQL --wait >/dev/null
-az provider register -n Microsoft.Web --wait >/dev/null
 if ! az postgres flexible-server show -g "$RG" -n "$PG" >/dev/null 2>&1; then
   openssl rand -hex 20 > "$STATE/pg"
   az postgres flexible-server create -g "$RG" -n "$PG" -l "$LOC" --tier Burstable --sku-name Standard_B1ms \
@@ -73,7 +93,23 @@ az webapp deploy -g "$RG" -n "$WEBAPP" --src-path /tmp/quotebot-app.zip --type z
 echo "== 5/5 Point the Azure Bot at the app"
 az bot update -g "$RG" -n "$BOT_NAME" --endpoint "https://$HOST/api/messages" -o none
 
+echo "== Teams app package"
+python3 - "$APP_ID" <<'PY'
+import json, sys, zipfile
+app_id = sys.argv[1]
+m = json.load(open("teams_app/manifest.json"))
+m["id"] = app_id
+m["bots"][0]["botId"] = app_id
+m["webApplicationInfo"] = {"id": app_id, "resource": f"api://botid-{app_id}"}
+with zipfile.ZipFile("QuoteBot-teams-app.zip", "w") as z:
+    z.writestr("manifest.json", json.dumps(m, indent=2))
+    z.write("teams_app/color.png", "color.png")
+    z.write("teams_app/outline.png", "outline.png")
+PY
+
 echo
 echo "Done."
 echo "  Messaging endpoint: https://$HOST/api/messages"
 echo "  Health check:       https://$HOST/health"
+echo "  Bot App ID:         $APP_ID"
+echo "  Teams app package:  ~/quotebot/QuoteBot-teams-app.zip  (download it: Manage files > Download)"
