@@ -88,7 +88,21 @@ with zipfile.ZipFile("/tmp/quotebot-app.zip", "w", zipfile.ZIP_DEFLATED) as z:
         for f in files:
             z.write(os.path.join(root, f))
 PY
-az webapp deploy -g "$RG" -n "$WEBAPP" --src-path /tmp/quotebot-app.zip --type zip -o none
+# The upload call often times out (HTTP 504) while the server is still installing packages;
+# the build carries on, so do not stop here, wait for the app to answer instead.
+az webapp deploy -g "$RG" -n "$WEBAPP" --src-path /tmp/quotebot-app.zip --type zip --async true -o none \
+  || echo "   (upload call timed out; the server keeps building, waiting for it)"
+echo "   Waiting for the bot to start (up to 20 minutes)..."
+UP=""
+for i in $(seq 1 120); do
+  if curl -fs --max-time 10 "https://$HOST/health" | grep -q '"ok": true'; then UP=1; echo "   Bot is up."; break; fi
+  sleep 10
+done
+if [ -z "$UP" ]; then
+  echo "   The bot did not answer yet. Check the build log with:"
+  echo "   az webapp log deployment show -n $WEBAPP -g $RG"
+  exit 1
+fi
 
 echo "== 5/5 Point the Azure Bot at the app"
 az bot update -g "$RG" -n "$BOT_NAME" --endpoint "https://$HOST/api/messages" -o none
