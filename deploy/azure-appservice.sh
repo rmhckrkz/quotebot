@@ -14,9 +14,11 @@ LOC="${LOC:-uaenorth}"
 SUFFIX="$(echo -n "$(az account show --query id -o tsv)$RG" | md5sum | cut -c1-6)"
 PG="${PG:-quotebot-pg-$SUFFIX-$(echo "$LOC" | cut -c1-6)}"
 PLAN="${PLAN:-quotebot-plan}"
+SKU="${SKU:-B1}"                                 # App Service size: B1, B2, S1, P0V3 ...
 WEBAPP="${WEBAPP:-quotebot-$SUFFIX}"
 STATE="$HOME/.quotebot"; mkdir -p "$STATE"; chmod 700 "$STATE"
 
+echo "== Subscription: $(az account show --query "[name, subscriptionPolicies.quotaId]" -o tsv | tr '\n' ' ')"
 echo "== 1/5 PostgreSQL database ($PG in $LOC)"
 az provider register -n Microsoft.DBforPostgreSQL --wait >/dev/null
 az provider register -n Microsoft.Web --wait >/dev/null
@@ -36,7 +38,7 @@ DBURL="postgresql+psycopg://qbadmin:$(cat "$STATE/pg")@${PG}.postgres.database.a
 
 echo "== 2/5 App Service plan and web app ($WEBAPP)"
 az appservice plan show -g "$RG" -n "$PLAN" >/dev/null 2>&1 || \
-  az appservice plan create -g "$RG" -n "$PLAN" -l "$LOC" --is-linux --sku B1 -o none
+  az appservice plan create -g "$RG" -n "$PLAN" -l "$LOC" --is-linux --sku "$SKU" -o none
 az webapp show -g "$RG" -n "$WEBAPP" >/dev/null 2>&1 || \
   az webapp create -g "$RG" -p "$PLAN" -n "$WEBAPP" --runtime "PYTHON:3.12" -o none
 az webapp config set -g "$RG" -n "$WEBAPP" --always-on true --startup-file "python -m quotebot.bot.app" -o none
