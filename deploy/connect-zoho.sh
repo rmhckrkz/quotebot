@@ -9,8 +9,14 @@ WEBAPP="${WEBAPP:-$(az webapp list -g "$RG" --query "[0].name" -o tsv)}"
 [ -n "$WEBAPP" ] || { echo "No web app found in $RG"; exit 1; }
 echo "Web app: $WEBAPP"
 
-read -r -p "Zoho product behind Zoho Finance (books / invoice) [books]: " PRODUCT; PRODUCT="${PRODUCT:-books}"
-read -r -p "Zoho data center, from your Zoho address: com, sa, eu, in, com.au [com]: " DC; DC="${DC:-com}"
+while true; do
+  read -r -p "Zoho product behind Zoho Finance, type books or invoice [books]: " PRODUCT; PRODUCT="${PRODUCT:-books}"
+  case "$PRODUCT" in books|invoice) break;; *) echo "  Type just: books  (or: invoice)";; esac
+done
+while true; do
+  read -r -p "Zoho data center, from your Zoho address: com, sa, eu, in, com.au [com]: " DC; DC="${DC:-com}"
+  case "$DC" in com|sa|eu|in|com.au|jp|ca|com.cn) break;; *) echo "  Type just the ending, e.g.: com";; esac
+done
 read -r -p "Client ID (from api-console.zoho.$DC, Self Client): " CID
 read -r -s -p "Client Secret (hidden): " CSEC; echo
 read -r -s -p "Code from 'Generate Code' (hidden, valid for a few minutes): " CODE; echo
@@ -34,6 +40,7 @@ AUTH="Authorization: Zoho-oauthtoken $ACCESS"
 
 echo; echo "Organizations in your Zoho account:"
 ORGS="$(curl -s -H "$AUTH" "$API/organizations")"
+echo "$ORGS" | python3 -c "import sys,json; json.load(sys.stdin)" 2>/dev/null || { echo "Zoho answered: ${ORGS:0:300}"; echo "Check the product (books/invoice) and data center, then run the script again with a new code."; exit 1; }
 echo "$ORGS" | python3 -c "
 import sys, json
 for o in json.load(sys.stdin).get('organizations', []):
