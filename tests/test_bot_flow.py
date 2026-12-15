@@ -106,7 +106,7 @@ def test_full_flow_cisco(tmp_path):
     # approve by non-approver is refused, then by approver
     ap = actions(margin_card)["margin_approve"]
     run(bot.on_message(FakeTurn(log, value={**ap, **inputs(upd)}, reply_to="a6")))
-    assert "not on the approver list" in json.dumps(log[-1][2])
+    assert "not on the procurement or manager list" in json.dumps(log[-1][2])
     run(bot.on_message(FakeTurn(log, user=("u-2", "Mohammed Altaieb"), value={**ap, **inputs(upd)}, reply_to="a6")))
     assert "Approved by Mohammed Altaieb" in json.dumps(log[-1][2])
 
@@ -131,3 +131,71 @@ def test_unknown_request_without_ai(tmp_path):
     bot, log = make_bot(tmp_path), []
     run(bot.on_message(FakeTurn(log, files=[InFile("request.pdf", b"%PDF-1.4")])))
     assert "AI reader is not connected" in log[-1][1]
+
+
+def _to_margin(bot, log, approvers=None):
+    req = InFile("r.yaml", (S / "requests/saadeddin_fortinet_coterm.yaml").read_bytes())
+    run(bot.on_message(FakeTurn(log, files=[req])))
+    c = log[-1][1]
+    run(bot.on_message(FakeTurn(log, value={**actions(c)["confirm_request"], **inputs(c)}, reply_to="a1")))
+    q = InFile("q.pdf", (S / "quotes/exclusive_fortinet_EXN-NM-FNR-031226-405.pdf").read_bytes())
+    run(bot.on_message(FakeTurn(log, files=[q])))
+    chk = log[-1][1]
+    ins = {k: ("true" if k.startswith("ack_") else v) for k, v in inputs(chk).items()}
+    run(bot.on_message(FakeTurn(log, value={**actions(chk)["check_continue"], **ins}, reply_to="a3")))
+    return log[-1][1]
+
+
+def test_procurement_floor(tmp_path):
+    bot, log = make_bot(tmp_path), []
+    bot.store.set_setting("approvers", ["Manager One"])
+    bot.store.set_setting("procurement", ["Aatif"])
+    m = _to_margin(bot, log)
+    ap = actions(m)["margin_approve"]
+    # procurement below the 15% rule on one line -> refused
+    low = {**inputs(m), "pct_2": 10}
+    run(bot.on_message(FakeTurn(log, value={**ap, **low}, reply_to="m")))
+    assert "below the rule" in json.dumps(log[-1][2]) and "Manager One" in json.dumps(log[-1][2])
+    # someone outside both lists -> refused
+    run(bot.on_message(FakeTurn(log, user=("u-9", "Stranger"), value={**ap, **inputs(m)}, reply_to="m")))
+    assert "not on the procurement or manager list" in json.dumps(log[-1][2])
+    # procurement at/above rule -> approved
+    high = {**inputs(m), "pct_all": 18}
+    run(bot.on_message(FakeTurn(log, value={**ap, **high}, reply_to="m")))
+    assert "Approved by Aatif" in json.dumps(log[-1][2])
+
+
+def test_manager_can_go_below_floor(tmp_path):
+    bot, log = make_bot(tmp_path), []
+    bot.store.set_setting("approvers", ["Manager One"])
+    bot.store.set_setting("procurement", ["Aatif"])
+    m = _to_margin(bot, log)
+    ap = actions(m)["margin_approve"]
+    run(bot.on_message(FakeTurn(log, user=("u-m", "Manager One"), value={**ap, **inputs(m), "pct_all": 5}, reply_to="m")))
+    assert "Approved by Manager One" in json.dumps(log[-1][2])
+    with bot.store.session() as s:
+        assert len(s.get(Rfq, 1).margin["below_rule_lines"]) == 3
+
+
+def test_team_command(tmp_path):
+    bot, log = make_bot(tmp_path), []
+    bot.store.set_setting("approvers", ["RM"])
+    run(bot.on_message(FakeTurn(log, user=("u-x", "Aatif"), text="team procurement add Aatif")))
+    assert "Only managers" in log[-1][1]
+    run(bot.on_message(FakeTurn(log, user=("u-r", "RM"), text="team procurement add Mahammad Aatif")))
+    assert "Mahammad Aatif" in log[-1][1]
+    run(bot.on_message(FakeTurn(log, user=("u-r", "RM"), text="team procurement remove mahammad aatif")))
+    assert "Mahammad Aatif" not in log[-1][1]
+
+
+def test_margin_card_40_lines_fits():
+    from quotebot.bot.cards import margin_card
+    from quotebot.models import Line
+    from quotebot.pricing import EstimateLine, MarginRules, totals
+    est = [EstimateLine(item=f"CON-SNT-C9200{i:02d}PE", description="x", qty=Decimal(3), unit_cost=Decimal("100"),
+                        pct=Decimal(15), rate=Decimal("115"), source=Line(line_no=i)) for i in range(1, 41)]
+    card = margin_card(1, 1, "RFQ-0001", est, totals(est), MarginRules(), Decimal(15),
+                       floors={i: Decimal(15) for i in range(1, 41)})
+    ids = [x for x in json.dumps(card).split('"id": "')[1:]]
+    assert sum(1 for x in ids if x.startswith("pct_")) == 41      # 40 lines + overall
+    assert len(json.dumps(card)) < 28000                        # Teams card size limit

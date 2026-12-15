@@ -70,3 +70,9 @@ LOC=uaenorth APPROVERS="<object id>,<name>" bash deploy/azure-appservice.sh
 2. Render Dashboard → **New → Blueprint** → pick the repository. Render reads `render.yaml` and creates the web service (Starter, always on) and the Postgres database.
 3. When asked, paste the bot's client secret into `CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTSECRET`. `ANTHROPIC_API_KEY` can stay empty.
 4. Azure Bot → Configuration → Messaging endpoint: `https://<your-service>.onrender.com/api/messages`.
+
+## Margin approval
+- Each deal's margin card starts from the rules and can be changed for the whole deal or per line (up to 40 lines on the card).
+- **Procurement** (`team procurement add <Teams name or Entra object id>`) can approve when every line is at or above its rule %.
+- **Managers** (`APPROVERS` setting or `team manager add ...`) can approve any margin, including below the rule.
+- `team` shows both lists. Only managers can change them or the margin rules.

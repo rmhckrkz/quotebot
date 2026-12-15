@@ -88,7 +88,8 @@ class Setting(Base):
 
 DEFAULT_SETTINGS = {
     "margin_rules": {"default_pct": "15", "mode": "markup", "rounding": "cent", "by_brand": {}, "by_vendor": {}},
-    "approvers": [],          # emails / UPNs / AAD object ids allowed to approve margin; empty = anyone
+    "approvers": [],          # managers: Teams display names or Entra object ids; approve any margin
+    "procurement": [],        # procurement staff: approve when every line is at or above the rule %
 }
 
 

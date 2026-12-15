@@ -27,7 +27,8 @@ class Config:
     zoho_org_id: str = field(default_factory=lambda: os.getenv("ZOHO_ORG_ID", ""))
     zoho_tax_id: str = field(default_factory=lambda: os.getenv("ZOHO_TAX_ID", ""))             # 15% VAT tax id
     # People
-    approvers: list[str] = field(default_factory=lambda: _list(os.getenv("APPROVERS", "")))
+    approvers: list[str] = field(default_factory=lambda: _list(os.getenv("APPROVERS", "")))      # managers
+    procurement: list[str] = field(default_factory=lambda: _list(os.getenv("PROCUREMENT", "")))  # buyers
 
     @property
     def zoho_enabled(self) -> bool:

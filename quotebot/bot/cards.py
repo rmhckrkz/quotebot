@@ -13,6 +13,7 @@ from ..pricing import EstimateLine, MarginRules
 
 SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json"
 MAX_LINES = 15
+MARGIN_MAX_LINES = 40
 MAX_DECISIONS = 12
 
 
@@ -143,23 +144,37 @@ def check_card(rfq_id: int, vq_id: int, code: str, res: CheckResult, report_url:
 # ---------------------------------------------------------------- margin
 def margin_card(rfq_id: int, vq_id: int, code: str, est: list[EstimateLine], tot: dict, rules: MarginRules,
                 default_pct: Decimal, approved_by: Optional[str] = None, result_text: str = "",
-                error: str = "") -> dict:
+                error: str = "", floors: Optional[dict] = None) -> dict:
+    floors = floors or {}
     body = _header(code, "Margin and draft estimate")
     body.append(_t(f"Mode: {rules.mode} "
                    + ("(price = cost × (1 + %))" if rules.mode == "markup" else "(price = cost ÷ (1 − %))")
                    + f" · rounding: {rules.rounding} · VAT 15%", size="Small", isSubtle=True))
+    below = [e for e in est if e.source.line_no in floors and e.pct < floors[e.source.line_no]]
+    if not approved_by:
+        body.append(_t("Procurement can approve when every line is at or above the rule %. "
+                       "A lower margin needs a manager to approve.", size="Small", isSubtle=True, spacing="None"))
+        if below:
+            body.append(_t(f"{len(below)} line(s) below the rule %: manager approval needed.",
+                           color="Warning", size="Small", weight="Bolder"))
     if approved_by:
-        rows = [[str(i + 1), e.item, f"{e.qty:g}", _money(e.rate), _money(e.amount)] for i, e in enumerate(est[:MAX_LINES])]
+        rows = [[str(i + 1), e.item, f"{e.qty:g}", _money(e.rate), _money(e.amount)]
+                for i, e in enumerate(est[:MARGIN_MAX_LINES])]
         body.append(_table(["#", "Item", "Qty", "Rate", "Amount"], rows, ["auto", "stretch", "auto", "auto", "auto"]))
     else:
         body.append({"type": "Input.Number", "id": "pct_all", "label": "Margin % for all lines",
                      "value": float(default_pct), "min": 0, "max": 95})
-        if len(est) <= MAX_LINES:
+        if len(est) <= MARGIN_MAX_LINES:
             body.append(_t("Change a single line (leave as is to use the % above):", size="Small", spacing="Medium"))
             for e in est:
+                fl = floors.get(e.source.line_no)
+                note = f" · rule {fl:g}%" if fl is not None else ""
+                if fl is not None and e.pct < fl:
+                    note += " · below rule"
                 body.append({"type": "ColumnSet", "columns": [
                     {"type": "Column", "width": "stretch", "verticalContentAlignment": "Center", "items": [
-                        _t(f"{e.item} · qty {e.qty:g} · cost {_money(e.unit_cost)} → {_money(e.rate)}", size="Small")]},
+                        _t(f"{e.item} · qty {e.qty:g} · cost {_money(e.unit_cost)} → {_money(e.rate)}{note}",
+                           size="Small", color="Warning" if fl is not None and e.pct < fl else "Default")]},
                     {"type": "Column", "width": "90px", "items": [
                         {"type": "Input.Number", "id": f"pct_{e.source.line_no}", "value": float(e.pct), "min": 0, "max": 95}]}]})
         else:
@@ -187,4 +202,4 @@ def help_text() -> str:
             "2. Check the lines and confirm.\n"
             "3. When the vendor quote arrives, drop the file in the same thread. The bot checks it against the request.\n"
             "4. Decide on the flagged items, set the margin and approve. The bot creates the draft estimate in Zoho.\n\n"
-            "Commands: **status 12** · **pending** · **margin rules** · **help**")
+            "Commands: **status 12** · **pending** · **margin rules** · **team** · **help**")

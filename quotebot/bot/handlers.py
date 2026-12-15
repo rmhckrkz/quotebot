@@ -67,6 +67,8 @@ class Bot:
             return await self.cmd_status(t, text[6:].strip())
         if low.startswith("pending"):
             return await self.cmd_pending(t)
+        if low.startswith("team"):
+            return await self.cmd_team(t, text[4:].strip())
         if low.startswith("margin rules"):
             return await self.cmd_margin_rules(t, text[12:].strip())
 
@@ -266,7 +268,8 @@ class Bot:
         rules = self.rules()
         est = build_estimate(res, rules, include_extra=include)
         vq.margin_card_id = await t.send_card(cards.margin_card(rfq.id, vq.id, rfq.code, est, totals(est), rules,
-                                                                rules.default_pct))
+                                                                rules.default_pct,
+                                                                floors={e.source.line_no: e.pct for e in est}))
         s.commit()
 
     async def act_request_revision(self, t: Turn, s, rfq: Rfq, v: dict):
@@ -324,20 +327,56 @@ class Bot:
                         "overrides": {str(e.source.line_no): str(e.pct) for e in est}}
         s.commit()
         await t.update_card(t.reply_to_id or vq.margin_card_id,
-                            cards.margin_card(rfq.id, vq.id, rfq.code, est, totals(est), rules, pct_all))
+                            cards.margin_card(rfq.id, vq.id, rfq.code, est, totals(est), rules, pct_all,
+                                              floors=self.floors(res, vq)))
 
-    def is_approver(self, t: Turn) -> bool:
-        allowed = [a.lower() for a in (self.store.get_setting("approvers") or []) + self.cfg.approvers]
-        return not allowed or t.user_id.lower() in allowed or t.user_name.lower() in allowed
+    # ------------------------------------------------------------ roles
+    def _people(self, key: str) -> list[str]:
+        extra = self.cfg.approvers if key == "approvers" else self.cfg.procurement
+        return [a.strip().lower() for a in (self.store.get_setting(key) or []) + extra if a.strip()]
+
+    def _in(self, t: Turn, people: list[str]) -> bool:
+        return t.user_id.lower() in people or t.user_name.lower() in people
+
+    def is_manager(self, t: Turn) -> bool:
+        managers = self._people("approvers")
+        if not managers and not self._people("procurement"):
+            return True            # nobody configured yet: everyone may approve
+        return self._in(t, managers)
+
+    def is_procurement(self, t: Turn) -> bool:
+        return self._in(t, self._people("procurement"))
+
+    def is_approver(self, t: Turn) -> bool:   # may change rules / team
+        return self.is_manager(t)
+
+    def floors(self, res, vq: VendorQuote) -> dict[int, Decimal]:
+        """The rule % for each estimate line, before anyone overrides it."""
+        rules = self.rules()
+        include = set((vq.decisions or {}).get("include_extra", []))
+        return {e.source.line_no: e.pct for e in build_estimate(res, rules, include_extra=include)}
 
     async def act_margin_approve(self, t: Turn, s, rfq: Rfq, v: dict):
         vq, res = self._load(s, rfq, v.get("vq"))
         rules, est, pct_all = self._estimate_from_inputs(res, vq, v)
         tot = totals(est)
-        if not self.is_approver(t):
+        floors = self.floors(res, vq)
+        below = [e for e in est if e.pct < floors.get(e.source.line_no, Decimal(0))]
+        err = ""
+        if self.is_manager(t):
+            pass
+        elif self.is_procurement(t):
+            if below:
+                names = ", ".join((self.store.get_setting("approvers") or []) + self.cfg.approvers) or "a manager"
+                err = (f"{len(below)} line(s) are below the rule % (e.g. {below[0].item} at {below[0].pct:g}% vs rule "
+                       f"{floors[below[0].source.line_no]:g}%). A manager must approve: {names}.")
+        else:
+            err = f"{t.user_name} is not on the procurement or manager list (type *team* to see it)."
+        if err:
+            self.store.log(s, rfq, t.user_name, "approve_refused", reason=err)
+            s.commit()
             return await t.update_card(t.reply_to_id or vq.margin_card_id, cards.margin_card(
-                rfq.id, vq.id, rfq.code, est, tot, rules, pct_all,
-                error=f"{t.user_name} is not on the approver list. Ask an approver to click Approve."))
+                rfq.id, vq.id, rfq.code, est, tot, rules, pct_all, error=err, floors=floors))
         if rfq.status == "DRAFT_CREATED":
             return await t.send_text(f"{rfq.code} already has a draft estimate ({rfq.zoho_estimate_number}).")
         result_text = ""
@@ -350,13 +389,14 @@ class Bot:
             except Exception as e:  # noqa: BLE001
                 log.exception("zoho failed")
                 return await t.update_card(t.reply_to_id or vq.margin_card_id, cards.margin_card(
-                    rfq.id, vq.id, rfq.code, est, tot, rules, pct_all, error=f"Zoho: {e}"))
+                    rfq.id, vq.id, rfq.code, est, tot, rules, pct_all, error=f"Zoho: {e}", floors=floors))
         else:
             rep = self._write_report(s, rfq, res, est, rules)
             result_text = f"Zoho is not connected yet; estimate lines are in the report: {self.file_url(rep)}"
         rfq.status = "DRAFT_CREATED"
         rfq.margin = {"pct_all": str(pct_all), "mode": rules.mode, "lines": {e.item: str(e.pct) for e in est},
-                      "cost": str(tot["cost"]), "price": str(tot["subtotal"])}
+                      "cost": str(tot["cost"]), "price": str(tot["subtotal"]),
+                      "below_rule_lines": [e.item for e in below]}
         self.store.log(s, rfq, t.user_name, "margin_approved", **rfq.margin, zoho=rfq.zoho_estimate_number)
         s.commit()
         await t.update_card(t.reply_to_id or vq.margin_card_id, cards.margin_card(
@@ -404,3 +444,27 @@ class Bot:
             self.store.set_setting("margin_rules", r)
         await t.send_text(f"Margin rules: default **{r['default_pct']}%**, mode **{r['mode']}**, rounding "
                           f"**{r['rounding']}**, brands {r.get('by_brand') or '-'}, vendors {r.get('by_vendor') or '-'}")
+
+    async def cmd_team(self, t: Turn, arg: str):
+        """team | team procurement add <name or id> | team manager remove <name or id>"""
+        parts = arg.split(maxsplit=2)
+        if len(parts) == 3 and parts[0].lower() in ("procurement", "manager", "managers") \
+                and parts[1].lower() in ("add", "remove"):
+            if not self.is_manager(t):
+                return await t.send_text("Only managers can change the team.")
+            key = "procurement" if parts[0].lower() == "procurement" else "approvers"
+            cur = [x for x in (self.store.get_setting(key) or [])]
+            who = parts[2].strip()
+            if parts[1].lower() == "add" and who.lower() not in [c.lower() for c in cur]:
+                cur.append(who)
+            if parts[1].lower() == "remove":
+                cur = [c for c in cur if c.lower() != who.lower()]
+            self.store.set_setting(key, cur)
+        elif arg:
+            return await t.send_text("Use: *team* · *team procurement add Mahammad Aatif* · "
+                                     "*team manager add <name>* · *team procurement remove <name>*")
+        mgr = (self.store.get_setting("approvers") or []) + self.cfg.approvers
+        buy = (self.store.get_setting("procurement") or []) + self.cfg.procurement
+        await t.send_text("**Managers** (approve any margin): " + (", ".join(mgr) or "-") +
+                          "\n\n**Procurement** (approve at or above the rule %): " + (", ".join(buy) or "-") +
+                          f"\n\nYou are: {t.user_name} ({t.user_id})")
