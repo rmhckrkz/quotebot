@@ -79,3 +79,26 @@ def test_ai_quote_mapping(monkeypatch):
     q = asyncio.run(ex.extract_quote(str(S / "requests/misk_mde_p2.yaml")))
     assert q.currency == "SAR" and q.lines[0].unit_cost == Decimal("250") and q.lines[0].qty == 4
     assert q.computed_subtotal == q.subtotal and q.conditions == ["50% advance"]
+
+
+def test_ai_call_uses_auto_tool_choice_and_retries(tmp_path):
+    import asyncio
+    from types import SimpleNamespace as NS
+    from quotebot.ai_extract import Extractor, REQUEST_TOOL
+    f = tmp_path / "req.txt"; f.write_text("2x FortiGate-40F renewal for Saadeddin")
+    ex = Extractor("sk-test", "claude-sonnet-5-5")
+    calls = []
+
+    class Text(NS):
+        def model_dump(self): return {"type": "text", "text": self.text}
+
+    async def create(**kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            return NS(content=[Text(type="text", text="Here is what I found")])
+        return NS(content=[NS(type="tool_use", name=REQUEST_TOOL["name"], input={"customer": "Saadeddin", "lines": []})])
+    ex.client = NS(messages=NS(create=create))
+    d = asyncio.run(ex._call(str(f), REQUEST_TOOL, "Extract."))
+    assert d["customer"] == "Saadeddin"
+    assert all(c["tool_choice"] == {"type": "auto"} for c in calls) and len(calls) == 2
+    assert Extractor("k", "claude-haiku-5-5")._tool_choice(REQUEST_TOOL)["type"] == "tool"

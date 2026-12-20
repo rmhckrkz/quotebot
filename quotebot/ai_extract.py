@@ -134,14 +134,30 @@ class Extractor:
         self.model = model
 
     async def _call(self, path: str, tool: dict, instruction: str) -> dict:
-        msg = await self.client.messages.create(
-            model=self.model, max_tokens=8000, system=SYSTEM, tools=[tool],
-            tool_choice={"type": "tool", "name": tool["name"]},
-            messages=[{"role": "user", "content": _content_blocks(path) + [{"type": "text", "text": instruction}]}])
-        for block in msg.content:
-            if block.type == "tool_use":
-                return block.input
+        # Newer models (Sonnet 5.5, Opus 5.5) reject forced tool_choice with a 400, so the tool is
+        # offered with tool_choice "auto" and the prompt says to call it; one retry if the model answers in text.
+        ask = (f"{instruction} Return the result only by calling the {tool['name']} tool, "
+               "with every field filled from the document. Do not answer in text.")
+        messages = [{"role": "user", "content": _content_blocks(path) + [{"type": "text", "text": ask}]}]
+        for attempt in range(2):
+            msg = await self.client.messages.create(
+                model=self.model, max_tokens=16000, system=SYSTEM, tools=[tool],
+                tool_choice=self._tool_choice(tool), messages=messages)
+            for block in msg.content:
+                if block.type == "tool_use" and block.name == tool["name"]:
+                    return block.input
+            messages = messages + [
+                {"role": "assistant", "content": [b.model_dump() for b in msg.content
+                                                  if b.type in ("text", "thinking", "redacted_thinking")] or "..."},
+                {"role": "user", "content": f"Call the {tool['name']} tool now with the extracted data."}]
         raise ValueError("The AI reader returned no structured result")
+
+    def _tool_choice(self, tool: dict) -> dict:
+        # Haiku 5.5 and older models still accept a forced tool; everything else gets "auto".
+        m = self.model.lower()
+        if "haiku" in m or any(v in m for v in ("-4-", "-3-", "-3.", "4-5", "4-6")):
+            return {"type": "tool", "name": tool["name"]}
+        return {"type": "auto"}
 
     async def extract_request(self, path: str) -> Request:
         d = await self._call(path, REQUEST_TOOL, "Extract every item the client wants quoted.")
