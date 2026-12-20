@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Connects QuoteBot to Zoho Books / Zoho Invoice. Run in Azure Cloud Shell from ~/quotebot:
+# Connects QuoteBot to Zoho Books / Zoho Invoice, and optionally Zoho CRM (Deal + Quote per RFQ).
+# Scopes for Generate Code (one line):
+# ZohoBooks.estimates.CREATE,ZohoBooks.estimates.READ,ZohoBooks.contacts.READ,ZohoBooks.settings.READ,ZohoCRM.modules.accounts.READ,ZohoCRM.modules.deals.CREATE,ZohoCRM.modules.deals.READ,ZohoCRM.modules.products.CREATE,ZohoCRM.modules.products.READ,ZohoCRM.modules.quotes.CREATE,ZohoCRM.modules.quotes.READ,ZohoCRM.settings.fields.READ,ZohoCRM.org.READ
+# Run in Azure Cloud Shell from ~/quotebot:
 #   bash deploy/connect-zoho.sh
 # Secrets are typed here (hidden) and go straight into the web app settings; nothing is stored in files.
 set -euo pipefail
@@ -65,9 +68,40 @@ t=[x for x in json.load(sys.stdin).get('taxes',[]) if float(x.get('tax_percentag
 print(t[0]['tax_id'] if len(t)==1 else '')")"
 read -r -p "Tax ID for 15% VAT [$DEFAULT_TAX]: " TAX; TAX="${TAX:-$DEFAULT_TAX}"
 
+CRM="0"; STAGE=""; CRMTAX=""
+if [ "$PRODUCT" = "books" ]; then
+  read -r -p "Also create a Deal and a Quote in Zoho CRM for every estimate? (y/n) [y]: " YN; YN="${YN:-y}"
+  if [ "$YN" = "y" ]; then
+    CRMAPI="https://www.zohoapis.$DC/crm/v8"
+    ACC="$(curl -s -o /dev/null -w '%{http_code}' -H "$AUTH" "$CRMAPI/Accounts?per_page=1&fields=Account_Name")"
+    if [ "$ACC" != "200" ] && [ "$ACC" != "204" ]; then
+      echo "Zoho CRM refused access (HTTP $ACC). The code was generated without the CRM scopes; see the guide, then run again."
+      exit 1
+    fi
+    CRM="1"
+    echo; echo "Deal stages in your CRM:"
+    curl -s -H "$AUTH" "$CRMAPI/settings/fields?module=Deals" | python3 -c "
+import sys, json
+try:
+    for f in json.load(sys.stdin).get('fields', []):
+        if f.get('api_name') == 'Stage':
+            for v in f.get('pick_list_values', []): print('  ' + v.get('actual_value', v.get('display_value', '')))
+except Exception: print('  (could not read the list)')"
+    read -r -p "Stage for new Deals, exactly as listed [Qualification]: " STAGE; STAGE="${STAGE:-Qualification}"
+    echo; echo "Taxes in your CRM:"
+    curl -s -H "$AUTH" "$CRMAPI/org/taxes" | python3 -c "
+import sys, json
+try:
+    for t in json.load(sys.stdin).get('org_taxes', {}).get('taxes', []): print(f\"  {t.get('name','')}  {t.get('value','')}%\")
+except Exception: print('  (could not read the list)')"
+    read -r -p "CRM tax name for 15% VAT, exactly as listed (Enter for none): " CRMTAX
+  fi
+fi
+
 az webapp config appsettings set -g "$RG" -n "$WEBAPP" -o none --settings \
   ZOHO_PRODUCT="$PRODUCT" ZOHO_DC="$DC" ZOHO_CLIENT_ID="$CID" ZOHO_CLIENT_SECRET="$CSEC" \
-  ZOHO_REFRESH_TOKEN="$REFRESH" ZOHO_ORG_ID="$ORG" ZOHO_TAX_ID="$TAX"
+  ZOHO_REFRESH_TOKEN="$REFRESH" ZOHO_ORG_ID="$ORG" ZOHO_TAX_ID="$TAX" \
+  ZOHO_CRM="$CRM" ZOHO_DEAL_STAGE="$STAGE" ZOHO_CRM_TAX="$CRMTAX"
 
 HOST="$(az webapp show -g "$RG" -n "$WEBAPP" --query defaultHostName -o tsv)"
 echo; echo "Saved. The bot restarts with the new settings (about 1-2 minutes)."

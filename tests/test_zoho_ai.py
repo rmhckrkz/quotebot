@@ -116,3 +116,81 @@ def test_sniff_ext_and_image_block(tmp_path):
     f = tmp_path / "file0.png"; f.write_bytes(png)
     blocks = _content_blocks(str(f))
     assert blocks[0]["type"] == "image" and blocks[0]["source"]["media_type"] == "image/png"
+
+
+def test_zoho_crm_flow_deal_products_estimate_quote():
+    got = {"products": [], "fail_quote": True}
+
+    async def token(req):
+        return web.json_response({"access_token": "tok", "expires_in": 3600})
+
+    async def accounts(req):
+        return web.json_response({"data": [{"id": "A1", "Account_Name": "Saadeddin"}]})
+
+    async def deals(req):
+        got["deal"] = (await req.json())["data"][0]
+        return web.json_response({"data": [{"status": "success", "details": {"id": "D1"}}]})
+
+    async def psearch(req):
+        if "COTERM-8169340-1" in req.query["criteria"]:
+            return web.json_response({"data": [{"id": "P-existing"}]})
+        return web.Response(status=204)
+
+    async def pcreate(req):
+        got["products"].append((await req.json())["data"][0])
+        return web.json_response({"data": [{"status": "success", "details": {"id": f"P{len(got['products'])}"}}]})
+
+    async def contacts(req):
+        return web.json_response({"code": 0, "contacts": [{"contact_id": "c1", "contact_name": "Saadeddin",
+                                                           "zcrm_account_id": "A1"}]})
+
+    async def items(req):
+        return web.json_response({"code": 0, "items": []})
+
+    async def estimates(req):
+        got["est"] = await req.json()
+        got["est_calls"] = got.get("est_calls", 0) + 1
+        return web.json_response({"code": 0, "estimate": {"estimate_id": "e1", "estimate_number": "QT-000248"}})
+
+    async def quotes(req):
+        if got["fail_quote"]:
+            got["fail_quote"] = False
+            return web.json_response({"data": [{"status": "error", "code": "INVALID_DATA", "message": "boom"}]}, status=400)
+        got["quote"] = (await req.json())["data"][0]
+        return web.json_response({"data": [{"status": "success", "details": {"id": "Q1"}}]})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/oauth/v2/token", token)
+        app.router.add_get("/crm/v8/Accounts/search", accounts)
+        app.router.add_post("/crm/v8/Deals", deals)
+        app.router.add_get("/crm/v8/Products/search", psearch)
+        app.router.add_post("/crm/v8/Products", pcreate)
+        app.router.add_post("/crm/v8/Quotes", quotes)
+        app.router.add_post("/crm/v2/Quotes", quotes)
+        app.router.add_get("/books/v3/contacts", contacts)
+        app.router.add_get("/books/v3/items", items)
+        app.router.add_post("/books/v3/estimates", estimates)
+        port = free_port()
+        r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+        cfg = Config(zoho_client_id="id", zoho_client_secret="s", zoho_refresh_token="rt", zoho_org_id="org1",
+                     zoho_tax_id="tax15", zoho_crm=True, zoho_crm_tax="VAT")
+        z = ZohoClient(cfg)
+        base = f"http://127.0.0.1:{port}"
+        z.api, z.accounts, z.crm, z.crm_v2 = f"{base}/books/v3", base, f"{base}/crm/v8", f"{base}/crm/v2"
+        req = load_request(str(S / "requests/saadeddin_fortinet_coterm.yaml"))
+        q = read_quote(str(S / "quotes/exclusive_fortinet_EXN-NM-FNR-031226-405.pdf"))
+        est = build_estimate(check(req, q), MarginRules(default_pct=Decimal(10)))
+        out = await z.create_all("RFQ-0009", req, q, est)
+        await r.cleanup()
+        return out, est
+
+    p, est = asyncio.run(run())
+    assert p["deal_id"] == "D1" and p["estimate_number"] == "QT-000248" and p["quote_id"] == "Q1"
+    assert got["deal"]["Account_Name"] == {"id": "A1"} and got["deal"]["Stage"] == "Qualification"
+    assert got["est"]["zcrm_potential_id"] == "D1" and got["est"]["customer_id"] == "c1"
+    assert p["products"][est[0].item] == "P-existing" and len(got["products"]) == len(est) - 1
+    # v8 failed once, v2 fallback carried Product_Details with the same prices and VAT
+    pd = got["quote"]["Product_Details"]
+    assert pd[0]["list_price"] == float(est[0].rate) and pd[0]["line_tax"] == [{"name": "VAT", "percentage": 15}]
+    assert got["quote"]["Deal_Name"] == {"id": "D1"} and "warning" not in p and got["est_calls"] == 1

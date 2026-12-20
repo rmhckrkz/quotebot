@@ -26,6 +26,11 @@ class Config:
     zoho_refresh_token: str = field(default_factory=lambda: os.getenv("ZOHO_REFRESH_TOKEN", ""))
     zoho_org_id: str = field(default_factory=lambda: os.getenv("ZOHO_ORG_ID", ""))
     zoho_tax_id: str = field(default_factory=lambda: os.getenv("ZOHO_TAX_ID", ""))             # 15% VAT tax id
+    # Zoho CRM: new Deal per RFQ, estimate linked to the Deal (shows in the Zoho Finance tab), CRM Quote
+    zoho_crm: bool = field(default_factory=lambda: os.getenv("ZOHO_CRM", "").lower() in ("1", "true", "yes"))
+    zoho_deal_stage: str = field(default_factory=lambda: os.getenv("ZOHO_DEAL_STAGE", "Qualification"))
+    zoho_deal_pipeline: str = field(default_factory=lambda: os.getenv("ZOHO_DEAL_PIPELINE", ""))
+    zoho_crm_tax: str = field(default_factory=lambda: os.getenv("ZOHO_CRM_TAX", ""))          # CRM tax name, e.g. VAT
     # People
     approvers: list[str] = field(default_factory=lambda: _list(os.getenv("APPROVERS", "")))      # managers
     procurement: list[str] = field(default_factory=lambda: _list(os.getenv("PROCUREMENT", "")))  # buyers
@@ -33,6 +38,10 @@ class Config:
     @property
     def zoho_enabled(self) -> bool:
         return all([self.zoho_client_id, self.zoho_client_secret, self.zoho_refresh_token, self.zoho_org_id])
+
+    @property
+    def crm_enabled(self) -> bool:
+        return self.zoho_enabled and self.zoho_crm and self.zoho_product == "books"
 
     @property
     def ai_enabled(self) -> bool:

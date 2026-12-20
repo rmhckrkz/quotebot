@@ -20,12 +20,22 @@ class ZohoError(Exception):
     pass
 
 
+class ZohoPartial(ZohoError):
+    """A step failed after earlier steps succeeded; `progress` lets the next attempt reuse them."""
+    def __init__(self, msg: str, progress: dict):
+        super().__init__(msg)
+        self.progress = progress
+
+
 class ZohoClient:
     def __init__(self, cfg):
         self.cfg = cfg
         self.product = cfg.zoho_product            # books | invoice
         self.api = f"https://www.zohoapis.{cfg.zoho_dc}/{self.product}/v3"
         self.accounts = f"https://accounts.zoho.{cfg.zoho_dc}"
+        self.crm = f"https://www.zohoapis.{cfg.zoho_dc}/crm/v8"
+        self.crm_v2 = f"https://www.zohoapis.{cfg.zoho_dc}/crm/v2"
+        self.crm_web = f"https://crm.zoho.{cfg.zoho_dc}/crm"
         self._token, self._exp = "", 0.0
 
     async def _access_token(self, http: aiohttp.ClientSession) -> str:
@@ -97,3 +107,151 @@ class ZohoClient:
             url = (f"https://{self.product}.zoho.{self.cfg.zoho_dc}/app/{self.cfg.zoho_org_id}"
                    f"#/quotes/{e['estimate_id']}")
             return e["estimate_id"], e.get("estimate_number", ""), url
+
+
+    # ------------------------------------------------------------------ Zoho CRM
+    async def _crm(self, http, method: str, path: str, base: str = "", **kw):
+        tok = await self._access_token(http)
+        headers = {"Authorization": f"Zoho-oauthtoken {tok}"}
+        async with http.request(method, (base or self.crm) + path, headers=headers, **kw) as r:
+            if r.status == 204:
+                return {"data": []}
+            d = await r.json(content_type=None)
+            status = r.status
+        if status >= 400 or not isinstance(d, dict):
+            raise ZohoError(f"CRM {path}: {(d or {}).get('message') or (d or {}).get('code') or d}")
+        rows = d.get("data")
+        if method != "GET" and isinstance(rows, list) and rows and rows[0].get("status") == "error":
+            x = rows[0]
+            raise ZohoError(f"CRM {path}: {x.get('code')} {x.get('message')} {x.get('details') or ''}".strip())
+        return d
+
+    @staticmethod
+    def _created_id(d: dict) -> str:
+        return d["data"][0]["details"]["id"]
+
+    async def find_account(self, http, name: str) -> dict:
+        d = await self._crm(http, "GET", "/Accounts/search", params={"word": name, "fields": "Account_Name"})
+        rows = d.get("data", [])
+        exact = [a for a in rows if name_core(a.get("Account_Name", "")) == name_core(name)]
+        pick = exact or rows
+        if len(pick) != 1:
+            names = ", ".join(a.get("Account_Name", "") for a in rows[:5]) or "none"
+            raise ZohoError(f"client '{name}' matched {len(rows)} CRM accounts ({names}). "
+                            "Fix the client name on the request card to the exact CRM Account name.")
+        return pick[0]
+
+    async def create_deal(self, http, account: dict, name: str, amount, closing: date) -> str:
+        row = {"Deal_Name": name[:120], "Account_Name": {"id": account["id"]}, "Stage": self.cfg.zoho_deal_stage,
+               "Amount": float(amount), "Closing_Date": closing.isoformat(), "Lead_Source": "QuoteBot"}
+        if self.cfg.zoho_deal_pipeline:
+            row["Pipeline"] = self.cfg.zoho_deal_pipeline
+        try:
+            return self._created_id(await self._crm(http, "POST", "/Deals", json={"data": [row]}))
+        except ZohoError as e:
+            if "Lead_Source" in str(e):
+                row.pop("Lead_Source")
+                return self._created_id(await self._crm(http, "POST", "/Deals", json={"data": [row]}))
+            raise ZohoError(f"{e}. If the stage name is the problem, set ZOHO_DEAL_STAGE to one of your Deal stages.")
+
+    async def product_for(self, http, e: EstimateLine) -> str:
+        code = (e.item or "").strip()
+        if code:
+            d = await self._crm(http, "GET", "/Products/search",
+                                params={"criteria": f"(Product_Code:equals:{code})", "fields": "Product_Name,Product_Code"})
+            if d.get("data"):
+                return d["data"][0]["id"]
+        name = (code or e.description or "Item")[:120]
+        row = {"Product_Name": name, "Product_Code": code[:100] if code else None,
+               "Description": e.description[:2000], "Unit_Price": float(e.rate), "Product_Active": True}
+        row = {k: v for k, v in row.items() if v is not None}
+        return self._created_id(await self._crm(http, "POST", "/Products", json={"data": [row]}))
+
+    async def find_books_customer(self, http, name: str, account_id: str) -> dict:
+        d = await self._req(http, "GET", "/contacts", params={"contact_type": "customer", "search_text": name})
+        contacts = d.get("contacts", [])
+        linked = [c for c in contacts if str(c.get("zcrm_account_id") or "") == str(account_id)]
+        if linked:
+            return linked[0]
+        return await self.find_customer(http, name)
+
+    async def create_quote(self, http, subject: str, account_id: str, deal_id: str, valid_till, est, products) -> str:
+        tax = [{"name": self.cfg.zoho_crm_tax, "percentage": 15}] if self.cfg.zoho_crm_tax else None
+        items = []
+        for e in est:
+            it = {"Product_Name": {"id": products[e.item]}, "Quantity": float(e.qty), "List_Price": float(e.rate),
+                  "Description": e.description[:2000]}
+            if tax:
+                it["Line_Tax"] = tax
+            items.append(it)
+        row = {"Subject": subject[:250], "Account_Name": {"id": account_id}, "Deal_Name": {"id": deal_id},
+               "Quote_Stage": "Draft", "Quoted_Items": items}
+        if valid_till:
+            row["Valid_Till"] = valid_till.isoformat()
+        try:
+            return self._created_id(await self._crm(http, "POST", "/Quotes", json={"data": [row]}))
+        except ZohoError as first:
+            # Older CRM orgs take line items as Product_Details (API v2 style)
+            old = dict(row)
+            old.pop("Quoted_Items")
+            old["Product_Details"] = [{"product": {"id": products[e.item]}, "quantity": float(e.qty),
+                                       "list_price": float(e.rate), "product_description": e.description[:2000],
+                                       **({"line_tax": tax} if tax else {})} for e in est]
+            try:
+                return self._created_id(await self._crm(http, "POST", "/Quotes", base=self.crm_v2,
+                                                        json={"data": [old]}))
+            except ZohoError:
+                raise first
+
+    async def create_all(self, rfq_code: str, req: Request, quote: Quote, est: list[EstimateLine],
+                         progress: dict | None = None) -> dict:
+        """CRM Deal -> CRM Products -> Books estimate linked to the Deal -> CRM Quote. Re-runnable after a failure."""
+        p = dict(progress or {})
+        p.setdefault("products", {})
+        sub = sum(e.rate * e.qty for e in est)
+        closing = quote.valid_until if quote.valid_until and quote.valid_until > date.today() else \
+            date.fromordinal(date.today().toordinal() + 30)
+        title = f"{rfq_code} {req.customer} - {quote.vendor or 'vendor'} {quote.ref or ''}".strip()
+        async with aiohttp.ClientSession() as http:
+            try:
+                if not p.get("account_id"):
+                    acc = await self.find_account(http, req.customer)
+                    p["account_id"], p["account_name"] = acc["id"], acc.get("Account_Name", req.customer)
+                if not p.get("deal_id"):
+                    p["deal_id"] = await self.create_deal(http, {"id": p["account_id"]}, title, sub, closing)
+                for e in est:
+                    if e.item not in p["products"]:
+                        p["products"][e.item] = await self.product_for(http, e)
+                if not p.get("estimate_id"):
+                    cust = await self.find_books_customer(http, p["account_name"], p["account_id"])
+                    items = []
+                    for e in est:
+                        it = await self.find_item(http, e.item)
+                        li = {"description": e.description, "rate": float(e.rate), "quantity": float(e.qty)}
+                        if it:
+                            li["item_id"] = it["item_id"]
+                        else:
+                            li["name"] = e.item
+                        if self.cfg.zoho_tax_id:
+                            li["tax_id"] = self.cfg.zoho_tax_id
+                        items.append(li)
+                    body = {"customer_id": cust["contact_id"], "date": date.today().isoformat(),
+                            "zcrm_potential_id": p["deal_id"],
+                            "reference_number": f"{rfq_code} / {quote.vendor} {quote.ref}"[:50],
+                            "line_items": items, "notes": f"Prepared by QuoteBot from {quote.vendor} quote {quote.ref}."}
+                    d = await self._req(http, "POST", "/estimates", json=body)
+                    e_ = d["estimate"]
+                    p["estimate_id"], p["estimate_number"] = e_["estimate_id"], e_.get("estimate_number", "")
+                    if not cust.get("zcrm_account_id"):
+                        p["warning"] = ("The Books customer is not linked to the CRM account, so the estimate may "
+                                        "not show in the Deal's Zoho Finance tab.")
+                if not p.get("quote_id"):
+                    p["quote_id"] = await self.create_quote(http, title, p["account_id"], p["deal_id"],
+                                                            quote.valid_until, est, p["products"])
+            except ZohoError as e:
+                raise ZohoPartial(str(e), p) from e
+        p["deal_url"] = f"{self.crm_web}/tab/Potentials/{p['deal_id']}"
+        p["quote_url"] = f"{self.crm_web}/tab/Quotes/{p['quote_id']}"
+        p["estimate_url"] = (f"https://{self.product}.zoho.{self.cfg.zoho_dc}/app/{self.cfg.zoho_org_id}"
+                             f"#/quotes/{p['estimate_id']}")
+        return p

@@ -65,7 +65,7 @@ def request_card(rfq_id: int, code: str, req: Request, filename: str,
         body.append({"type": "FactSet", "facts": [{"title": "Client", "value": req.customer or "-"},
                                                  {"title": "End customer", "value": req.end_customer or "-"}]})
     else:
-        body += [{"type": "Input.Text", "id": "customer", "label": "Client (Zoho account)", "value": req.customer},
+        body += [{"type": "Input.Text", "id": "customer", "label": "Client (Zoho CRM account name)", "value": req.customer},
                  {"type": "Input.Text", "id": "end_customer", "label": "End customer", "value": req.end_customer}]
     body.append(_table(["#", "SKU / model", "Description", "Qty"], rows, ["auto", "stretch", "stretch", "auto"]))
     if len(req.lines) > MAX_LINES:

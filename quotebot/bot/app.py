@@ -166,7 +166,8 @@ def create_app(cfg: Config | None = None, env=None) -> web.Application:
                                                       "Content-Disposition": f'attachment; filename="{sf.filename}"'})
 
     async def health(_req):
-        return web.json_response({"ok": True, "ai": cfg.ai_enabled, "zoho": cfg.zoho_enabled})
+        return web.json_response({"ok": True, "ai": cfg.ai_enabled, "zoho": cfg.zoho_enabled,
+                                  "crm": cfg.crm_enabled})
 
     # JWT check only on /api/messages; file links rely on unguessable tokens.
     @web.middleware

@@ -420,7 +420,29 @@ class Bot:
         if rfq.status == "DRAFT_CREATED":
             return await t.send_text(f"{rfq.code} already has a draft estimate ({rfq.zoho_estimate_number}).")
         result_text = ""
-        if self.zoho:
+        zoho_progress = None
+        if self.zoho and self.cfg.crm_enabled:
+            from ..zoho import ZohoPartial
+            prev = (rfq.margin or {}).get("zoho_progress") or {}
+            try:
+                req = request_from_json(rfq.request_json)
+                p = await self.zoho.create_all(rfq.code, req, quote_from_json(vq.quote_json), est, prev)
+                rfq.zoho_estimate_id, rfq.zoho_estimate_number = p["estimate_id"], p["estimate_number"]
+                zoho_progress = p
+                result_text = (f"Zoho CRM: Deal created ({p['deal_url']}), estimate **{p['estimate_number']}** "
+                               f"in Zoho Finance ({p['estimate_url']}), Quote created ({p['quote_url']}). All drafts."
+                               + (f" Note: {p['warning']}" if p.get("warning") else ""))
+            except Exception as e:  # noqa: BLE001
+                log.exception("zoho failed")
+                if isinstance(e, ZohoPartial):
+                    rfq.margin = {**(rfq.margin or {}), "zoho_progress": e.progress}
+                    s.commit()
+                done = [k for k in ("deal_id", "estimate_id", "quote_id") if getattr(e, "progress", {}).get(k)]
+                note = (f" Already created: {', '.join(d.split('_')[0] for d in done)} (reused when you approve again)."
+                        if done else "")
+                return await t.update_card(t.reply_to_id or vq.margin_card_id, cards.margin_card(
+                    rfq.id, vq.id, rfq.code, est, tot, rules, pct_all, error=f"Zoho: {e}{note}", floors=floors))
+        elif self.zoho:
             try:
                 req = request_from_json(rfq.request_json)
                 est_id, est_no, url = await self.zoho.create_estimate(req, quote_from_json(vq.quote_json), est)
@@ -437,6 +459,8 @@ class Bot:
         rfq.margin = {"pct_all": str(pct_all), "mode": rules.mode, "lines": {e.item: str(e.pct) for e in est},
                       "cost": str(tot["cost"]), "price": str(tot["subtotal"]),
                       "below_rule_lines": [e.item for e in below]}
+        if zoho_progress:
+            rfq.margin["zoho_progress"] = zoho_progress
         self.store.log(s, rfq, t.user_name, "margin_approved", **rfq.margin, zoho=rfq.zoho_estimate_number)
         s.commit()
         await t.update_card(t.reply_to_id or vq.margin_card_id, cards.margin_card(
