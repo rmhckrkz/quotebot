@@ -18,7 +18,10 @@ from microsoft_agents.authentication.msal import MsalConnectionManager
 from microsoft_agents.hosting.aiohttp import CloudAdapter, jwt_authorization_middleware, start_agent_process
 from microsoft_agents.hosting.core import (AgentApplication, MemoryStorage, MessageFactory, TurnContext,
                                            TurnState)
-from microsoft_agents.hosting.core.app.m365_attachment_downloader import M365AttachmentDownloader
+try:  # moved to a private module in microsoft-agents 1.11
+    from microsoft_agents.hosting.core.app.m365_attachment_downloader import M365AttachmentDownloader
+except ImportError:
+    from microsoft_agents.hosting.core.app._input.m365_attachment_downloader import M365AttachmentDownloader
 from sqlalchemy import select
 
 from .config import Config
