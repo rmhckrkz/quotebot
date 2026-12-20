@@ -110,6 +110,12 @@ def _content_blocks(path: str) -> list[dict[str, Any]]:
         text = f"From: {msg['from']}\nSubject: {msg['subject']}\nDate: {msg['date']}\n\n{content}"
     elif low.endswith((".html", ".htm")):
         text = BeautifulSoup(data, "html.parser").get_text("\n")
+    elif low.endswith(".msg"):      # Outlook message dragged out of Outlook
+        import extract_msg
+        m = extract_msg.openMsg(path)
+        body = m.body or (BeautifulSoup(m.htmlBody or b"", "html.parser").get_text("\n"))
+        text = f"From: {m.sender}\nSubject: {m.subject}\nDate: {m.date}\n\n{body}"
+        m.close()
     else:
         text = data.decode("utf-8", "replace")
     return [{"type": "text", "text": f"<document name=\"{name}\">\n{text[:150000]}\n</document>"}]

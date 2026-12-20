@@ -102,3 +102,17 @@ def test_ai_call_uses_auto_tool_choice_and_retries(tmp_path):
     assert d["customer"] == "Saadeddin"
     assert all(c["tool_choice"] == {"type": "auto"} for c in calls) and len(calls) == 2
     assert Extractor("k", "claude-haiku-5-5")._tool_choice(REQUEST_TOOL)["type"] == "tool"
+
+
+def test_sniff_ext_and_image_block(tmp_path):
+    from quotebot.bot.handlers import sniff_ext
+    from quotebot.ai_extract import _content_blocks
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 50
+    assert sniff_ext(png) == ".png"
+    assert sniff_ext(b"%PDF-1.7 ...") == ".pdf"
+    assert sniff_ext(b"\xff\xd8\xff\xe0") == ".jpg"
+    assert sniff_ext(b"From: a@b.c\nSubject: PR\n\nhi") == ".eml"
+    assert sniff_ext(b"need 2 laptops") == ".txt"
+    f = tmp_path / "file0.png"; f.write_bytes(png)
+    blocks = _content_blocks(str(f))
+    assert blocks[0]["type"] == "image" and blocks[0]["source"]["media_type"] == "image/png"

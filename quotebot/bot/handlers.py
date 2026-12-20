@@ -50,6 +50,37 @@ class Turn(Protocol):
     async def update_card(self, activity_id: str, card: dict) -> None: ...
 
 
+KNOWN_EXT = (".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".xlsx", ".xlsm", ".xls", ".docx", ".eml",
+             ".msg", ".html", ".htm", ".txt", ".csv", ".yaml", ".yml")
+
+
+def sniff_ext(b: bytes) -> str:
+    """File extension from the first bytes, for files that arrive without a usable name."""
+    if b.startswith(b"%PDF"):
+        return ".pdf"
+    if b.startswith(b"\x89PNG"):
+        return ".png"
+    if b.startswith(b"\xff\xd8"):
+        return ".jpg"
+    if b.startswith(b"GIF8"):
+        return ".gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return ".webp"
+    if b.startswith(b"PK"):
+        head = b[:4000]
+        if b"word/" in head:
+            return ".docx"
+        return ".xlsx"
+    if b.startswith(b"\xd0\xcf\x11\xe0"):
+        return ".msg"
+    txt = b[:2000].decode("utf-8", "ignore").lower()
+    if "<html" in txt or "<table" in txt:
+        return ".html"
+    if re.search(r"^(from|subject|received|mime-version):", txt, re.M):
+        return ".eml"
+    return ".txt"
+
+
 class Bot:
     def __init__(self, cfg: Config, store: Store, extractor=None, zoho=None, today: Callable[[], date] = date.today):
         self.cfg, self.store, self.ai, self.zoho, self.today = cfg, store, extractor, zoho, today
@@ -75,6 +106,10 @@ class Bot:
         files = await t.files()
         with self.store.session() as s:
             rfq = self.store.rfq_by_conversation(s, t.conversation_id)
+            if low in ("cancel", "cancel rfq") and not files:
+                if rfq is None:
+                    return await t.send_text("There is no open RFQ here.")
+                return await self.act_cancel(t, s, rfq, {})
             if files:
                 if rfq is None:
                     rfq = self.store.new_rfq(s, t.conversation_id, t.conversation_ref, t.user_name, t.user_id)
@@ -117,6 +152,8 @@ class Bot:
     # ------------------------------------------------------------ files
     def save_file(self, s, rfq: Optional[Rfq], kind: str, name: str, content: bytes, user: str) -> StoredFile:
         safe = re.sub(r"[^\w.\- ]", "_", name)[:150] or "file"
+        if not safe.lower().endswith(KNOWN_EXT):
+            safe += sniff_ext(content)     # pasted images and some Teams files arrive as "file0" with no extension
         token = secrets.token_urlsafe(24)
         folder = os.path.join(self.cfg.files_dir, rfq.code if rfq else "misc")
         os.makedirs(folder, exist_ok=True)
@@ -163,6 +200,9 @@ class Bot:
         if rfq.status != "REQUEST_REVIEW" or not rfq.request_json:
             return await t.send_text(f"{rfq.code} is not waiting for request confirmation ({rfq.status}).")
         req = request_from_json(rfq.request_json)
+        if not req.lines:
+            return await t.send_text(f"{rfq.code} has no lines to confirm. Send the request again as a file "
+                                     "(PDF, Excel, Word, email or screenshot), or type *cancel*.")
         req.customer = (v.get("customer") or req.customer).strip()
         req.end_customer = (v.get("end_customer") or req.end_customer or req.customer).strip()
         rfq.request_json = dumps(req)

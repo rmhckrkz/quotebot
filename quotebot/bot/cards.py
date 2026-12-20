@@ -202,4 +202,4 @@ def help_text() -> str:
             "2. Check the lines and confirm.\n"
             "3. When the vendor quote arrives, drop the file in the same thread. The bot checks it against the request.\n"
             "4. Decide on the flagged items, set the margin and approve. The bot creates the draft estimate in Zoho.\n\n"
-            "Commands: **status 12** · **pending** · **margin rules** · **team** · **help**")
+            "Commands: **status 12** · **pending** · **cancel** · **margin rules** · **team** · **help**")
