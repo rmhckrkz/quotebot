@@ -201,3 +201,35 @@ def test_zoho_crm_flow_deal_products_estimate_quote():
     pd = got["quote"]["Product_Details"]
     assert pd[0]["list_price"] == float(est[0].rate) and pd[0]["line_tax"] == [{"name": "VAT", "percentage": 15}]
     assert got["quote"]["Deal_Name"] == {"id": "D1"} and "warning" not in p and got["est_calls"] == 1
+
+
+def test_zoho_wrong_org_id_is_corrected():
+    async def token(req):
+        return web.json_response({"access_token": "tok", "expires_in": 3600})
+
+    async def contacts(req):
+        if req.query["organization_id"] != "org2":
+            return web.json_response({"code": 6041, "message": "Invalid value passed for organization_id"})
+        return web.json_response({"code": 0, "contacts": [{"contact_id": "c1", "contact_name": "Saadeddin"}]})
+
+    async def orgs(req):
+        return web.json_response({"code": 0, "organizations": [{"organization_id": "org2", "name": "SAT"}]})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/oauth/v2/token", token)
+        app.router.add_get("/books/v3/contacts", contacts)
+        app.router.add_get("/books/v3/organizations", orgs)
+        port = free_port()
+        r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+        cfg = Config(zoho_client_id="id", zoho_client_secret="s", zoho_refresh_token="rt", zoho_org_id="wrong")
+        z = ZohoClient(cfg)
+        z.api, z.accounts = f"http://127.0.0.1:{port}/books/v3", f"http://127.0.0.1:{port}"
+        import aiohttp
+        async with aiohttp.ClientSession() as http:
+            c = await z.find_customer(http, "Saadeddin")
+        await r.cleanup()
+        return c, cfg.zoho_org_id
+
+    c, org = asyncio.run(run())
+    assert c["contact_id"] == "c1" and org == "org2"

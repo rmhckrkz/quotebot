@@ -52,7 +52,7 @@ class ZohoClient:
         self._token, self._exp = d["access_token"], time.time() + int(d.get("expires_in", 3600))
         return self._token
 
-    async def _req(self, http, method: str, path: str, **kw) -> dict:
+    async def _req(self, http, method: str, path: str, _retried: bool = False, **kw) -> dict:
         tok = await self._access_token(http)
         headers = {"Authorization": f"Zoho-oauthtoken {tok}"}
         params = kw.pop("params", {}) or {}
@@ -63,7 +63,20 @@ class ZohoClient:
         async with http.request(method, self.api + path, headers=headers, params=params, **kw) as r:
             d = await r.json(content_type=None)
         if d.get("code", 0) != 0:
-            raise ZohoError(f"{path}: {d.get('message', d)}")
+            msg = str(d.get("message", d))
+            if "organization" in msg.lower() and not _retried:
+                # The saved organization ID does not match what this Zoho login can open.
+                async with http.get(self.api + "/organizations", headers={"Authorization": headers["Authorization"]}) as r2:
+                    orgs = (await r2.json(content_type=None)).get("organizations", [])
+                names = ", ".join(f"{o.get('name')} = {o.get('organization_id')}" for o in orgs) or "none"
+                if len(orgs) == 1 and str(orgs[0]["organization_id"]) != str(self.cfg.zoho_org_id):
+                    self.cfg.zoho_org_id = str(orgs[0]["organization_id"])
+                    return await self._req(http, method, path, params={k: v for k, v in params.items()
+                                                                        if k != "organization_id"},
+                                           _retried=True, **kw)
+                raise ZohoError(f"{path}: {msg}. Saved ZOHO_ORG_ID is {self.cfg.zoho_org_id}; this Zoho login can "
+                                f"open: {names}. Set ZOHO_ORG_ID to the right one.")
+            raise ZohoError(f"{path}: {msg}")
         return d
 
     async def find_customer(self, http, name: str) -> dict:
