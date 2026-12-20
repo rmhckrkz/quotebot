@@ -8,6 +8,18 @@
 set -euo pipefail
 
 RG="${RG:-rg-quotebot}"
+# Cloud Shell can default to a disabled subscription (e.g. an expired trial); use the enabled one that has the bot.
+if [ "$(az account show --query state -o tsv 2>/dev/null)" != "Enabled" ] || [ -n "${SUBSCRIPTION:-}" ]; then
+  SUB="${SUBSCRIPTION:-}"
+  if [ -z "$SUB" ]; then
+    for s in $(az account list --query "[?state=='Enabled'].id" -o tsv); do
+      if [ "$(az group exists -n "${RG:-rg-quotebot}" --subscription "$s")" = "true" ]; then SUB="$s"; break; fi
+    done
+    [ -n "$SUB" ] || SUB="$(az account list --query "[?state=='Enabled'] | [0].id" -o tsv)"
+  fi
+  [ -n "$SUB" ] || { echo "No enabled Azure subscription found."; exit 1; }
+  az account set --subscription "$SUB"
+fi
 WEBAPP="${WEBAPP:-$(az webapp list -g "$RG" --query "[0].name" -o tsv)}"
 [ -n "$WEBAPP" ] || { echo "No web app found in $RG"; exit 1; }
 echo "Web app: $WEBAPP"

@@ -18,6 +18,18 @@ SKU="${SKU:-B1}"                                 # App Service size: B1, B2, S1,
 WEBAPP="${WEBAPP:-quotebot-$SUFFIX}"
 STATE="$HOME/.quotebot"; mkdir -p "$STATE"; chmod 700 "$STATE"
 
+# Cloud Shell can default to a disabled subscription (e.g. an expired trial); use the enabled one that has the bot.
+if [ "$(az account show --query state -o tsv 2>/dev/null)" != "Enabled" ] || [ -n "${SUBSCRIPTION:-}" ]; then
+  SUB="${SUBSCRIPTION:-}"
+  if [ -z "$SUB" ]; then
+    for s in $(az account list --query "[?state=='Enabled'].id" -o tsv); do
+      if [ "$(az group exists -n "${RG:-rg-quotebot}" --subscription "$s")" = "true" ]; then SUB="$s"; break; fi
+    done
+    [ -n "$SUB" ] || SUB="$(az account list --query "[?state=='Enabled'] | [0].id" -o tsv)"
+  fi
+  [ -n "$SUB" ] || { echo "No enabled Azure subscription found."; exit 1; }
+  az account set --subscription "$SUB"
+fi
 echo "== Subscription: $(az account show --query "[name, subscriptionPolicies.quotaId]" -o tsv | tr '\n' ' ')"
 for p in Microsoft.DBforPostgreSQL Microsoft.Web Microsoft.BotService; do az provider register -n "$p" --wait >/dev/null; done
 
