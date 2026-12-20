@@ -199,3 +199,32 @@ def test_margin_card_40_lines_fits():
     ids = [x for x in json.dumps(card).split('"id": "')[1:]]
     assert sum(1 for x in ids if x.startswith("pct_")) == 41      # 40 lines + overall
     assert len(json.dumps(card)) < 28000                        # Teams card size limit
+
+
+def test_crm_account_choice(tmp_path):
+    bot, log = make_bot(tmp_path), []
+    bot.cfg.zoho_client_id = bot.cfg.zoho_client_secret = bot.cfg.zoho_refresh_token = bot.cfg.zoho_org_id = "x"
+    bot.cfg.zoho_crm = True
+
+    class FakeZoho:
+        async def search_accounts(self, name):
+            return [{"id": "A1", "Account_Name": "Ashraq Development Company", "Billing_City": "Al Khobar"},
+                    {"id": "A2", "Account_Name": "Ashraq Development Company - Riyadh"}]
+    bot.zoho = FakeZoho()
+    req = InFile("alothaim.yaml", (S / "requests/alothaim_cisco_renewal.yaml").read_bytes())
+    run(bot.on_message(FakeTurn(log, text="new RFQ", files=[req])))
+    card = log[-1][1]
+    vals = {**actions(card)["confirm_request"], **inputs(card), "customer": "Ashraq"}
+    run(bot.on_message(FakeTurn(log, value=vals, reply_to="a1")))
+    kind, choice = log[-1]
+    assert kind == "card" and "Which CRM account" in choice["body"][0]["text"]
+    picks = [a["data"] for a in choice["actions"]]
+    assert picks[0]["acc"] == "A1" and len(picks) == 2
+    with bot.store.session() as s:
+        assert s.get(Rfq, 1).status == "REQUEST_REVIEW"
+    run(bot.on_message(FakeTurn(log, user=("u-2", "Raiymbek"), value=picks[1], reply_to="a3")))
+    with bot.store.session() as s:
+        r = s.get(Rfq, 1)
+        assert r.status == "AWAITING_QUOTE" and r.customer == "Ashraq Development Company - Riyadh"
+        assert r.margin["zoho_progress"] == {"account_id": "A2", "account_name": "Ashraq Development Company - Riyadh"}
+    assert any(x[0] == "update" and "Client set to" in json.dumps(x[2]) for x in log)

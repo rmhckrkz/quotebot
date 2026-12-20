@@ -130,6 +130,15 @@ class ZohoClient:
     def _created_id(d: dict) -> str:
         return d["data"][0]["details"]["id"]
 
+    async def search_accounts(self, name: str) -> list[dict]:
+        """CRM accounts whose name contains the text; exact matches first. Used to let procurement choose."""
+        async with aiohttp.ClientSession() as http:
+            d = await self._crm(http, "GET", "/Accounts/search",
+                                params={"word": name, "fields": "Account_Name,Billing_City,Account_Number,Owner"})
+        rows = d.get("data", [])
+        rows.sort(key=lambda a: name_core(a.get("Account_Name", "")) != name_core(name))
+        return rows
+
     async def find_account(self, http, name: str) -> dict:
         d = await self._crm(http, "GET", "/Accounts/search", params={"word": name, "fields": "Account_Name"})
         rows = d.get("data", [])

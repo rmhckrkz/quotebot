@@ -203,3 +203,27 @@ def help_text() -> str:
             "3. When the vendor quote arrives, drop the file in the same thread. The bot checks it against the request.\n"
             "4. Decide on the flagged items, set the margin and approve. The bot creates the draft estimate in Zoho.\n\n"
             "Commands: **status 12** · **pending** · **cancel** · **margin rules** · **team** · **help**")
+
+
+# ---------------------------------------------------------------- CRM account choice
+def account_choice_card(rfq_id: int, code: str, typed: str, accounts: list[dict],
+                        chosen: Optional[str] = None, chosen_by: Optional[str] = None) -> dict:
+    body = _header(code, "Which CRM account?")
+    if chosen:
+        body.append(_t(f"Client set to **{chosen}** by {chosen_by}.", color="Good"))
+        return _card(body)
+    body.append(_t(f"{len(accounts)} Zoho CRM accounts match \"{typed}\". Pick the client for this RFQ:", size="Small"))
+    actions = []
+    for a in accounts[:8]:
+        extra = " · ".join(x for x in (a.get("Billing_City") or "", a.get("Account_Number") or "",
+                                       (a.get("Owner") or {}).get("name", "")) if x)
+        body.append(_t(f"**{a.get('Account_Name', '')}**" + (f"  ({extra})" if extra else ""), size="Small",
+                       spacing="Small"))
+        actions.append(_submit(a.get("Account_Name", "")[:40],
+                               {"qb": "pick_account", "rfq": rfq_id, "acc": a["id"], "name": a.get("Account_Name", "")}))
+    if len(accounts) > 8:
+        body.append(_t(f"... and {len(accounts) - 8} more. Type a longer name on the request card to narrow it down.",
+                       size="Small", isSubtle=True))
+    body.append(_t("None of these? Correct the client name on the request card and press Confirm again.",
+                   size="Small", isSubtle=True))
+    return _card(body, actions)

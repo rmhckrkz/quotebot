@@ -140,7 +140,8 @@ class Bot:
         act = v.get("qb")
         handler = {"confirm_request": self.act_confirm_request, "cancel_rfq": self.act_cancel,
                    "check_continue": self.act_check_continue, "request_revision": self.act_request_revision,
-                   "margin_recalc": self.act_margin_recalc, "margin_approve": self.act_margin_approve}.get(act)
+                   "margin_recalc": self.act_margin_recalc, "margin_approve": self.act_margin_approve,
+                   "pick_account": self.act_pick_account}.get(act)
         if not handler:
             return await t.send_text("Unknown action.")
         with self.store.session() as s:
@@ -204,12 +205,50 @@ class Bot:
             return await t.send_text(f"{rfq.code} has no lines to confirm. Send the request again as a file "
                                      "(PDF, Excel, Word, email or screenshot), or type *cancel*.")
         req.customer = (v.get("customer") or req.customer).strip()
-        req.end_customer = (v.get("end_customer") or req.end_customer or req.customer).strip()
+        req.end_customer = (v.get("end_customer") or "").strip()
+        if not req.customer:
+            return await t.send_text(f"{rfq.code}: type the client name on the card, then press Confirm.")
+        rfq.request_card_id = t.reply_to_id or rfq.request_card_id
+        if self.zoho and self.cfg.crm_enabled:
+            try:
+                accounts = await self.zoho.search_accounts(req.customer)
+            except Exception as e:  # noqa: BLE001
+                log.exception("crm account search failed")
+                return await t.send_text(f"{rfq.code}: could not search Zoho CRM accounts: {e}")
+            if not accounts:
+                return await t.send_text(f"{rfq.code}: no Zoho CRM account matches \"{req.customer}\". Correct the "
+                                         "client name on the request card (or add the account in CRM) and press "
+                                         "Confirm again.")
+            if len(accounts) > 1:
+                rfq.request_json = dumps(req)
+                rfq.margin = {**(rfq.margin or {}), "pending_end_customer": req.end_customer}
+                s.commit()
+                return await t.send_card(cards.account_choice_card(rfq.id, rfq.code, req.customer, accounts))
+            req.customer = accounts[0].get("Account_Name") or req.customer
+            rfq.margin = {**(rfq.margin or {}), "zoho_progress": {"account_id": accounts[0]["id"],
+                                                                  "account_name": req.customer}}
+        return await self._finish_confirm(t, s, rfq, req)
+
+    async def act_pick_account(self, t: Turn, s, rfq: Rfq, v: dict):
+        if rfq.status != "REQUEST_REVIEW" or not rfq.request_json:
+            return await t.send_text(f"{rfq.code} is not waiting for a client choice ({rfq.status}).")
+        req = request_from_json(rfq.request_json)
+        req.customer = v.get("name") or req.customer
+        meta = dict(rfq.margin or {})
+        req.end_customer = meta.pop("pending_end_customer", "") or req.end_customer
+        meta["zoho_progress"] = {"account_id": v.get("acc"), "account_name": req.customer}
+        rfq.margin = meta
+        await t.update_card(t.reply_to_id, cards.account_choice_card(rfq.id, rfq.code, "", [], chosen=req.customer,
+                                                                      chosen_by=t.user_name))
+        return await self._finish_confirm(t, s, rfq, req)
+
+    async def _finish_confirm(self, t: Turn, s, rfq: Rfq, req):
+        req.end_customer = req.end_customer or req.customer
         rfq.request_json = dumps(req)
         rfq.customer, rfq.end_customer, rfq.status = req.customer, req.end_customer, "AWAITING_QUOTE"
         self.store.log(s, rfq, t.user_name, "request_confirmed", customer=req.customer)
         s.commit()
-        await t.update_card(t.reply_to_id or rfq.request_card_id,
+        await t.update_card(rfq.request_card_id,
                             cards.request_card(rfq.id, rfq.code, req, req.source_file, confirmed_by=t.user_name))
 
     async def act_cancel(self, t: Turn, s, rfq: Rfq, v: dict):
