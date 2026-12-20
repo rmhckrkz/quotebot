@@ -24,11 +24,13 @@ except ImportError:
     from microsoft_agents.hosting.core.app._input.m365_attachment_downloader import M365AttachmentDownloader
 from sqlalchemy import select
 
+from .. import VERSION
 from .config import Config
 from .handlers import Bot, InFile
 from .store import Store, StoredFile
 
 log = logging.getLogger("quotebot")
+STARTED = __import__("datetime").datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
 CARD = "application/vnd.microsoft.card.adaptive"
 DOWNLOAD_INFO = "application/vnd.microsoft.teams.file.download.info"
 SKIP_ATTACHMENT_TYPES = ("text/html", CARD)
@@ -167,7 +169,7 @@ def create_app(cfg: Config | None = None, env=None) -> web.Application:
 
     async def health(_req):
         return web.json_response({"ok": True, "ai": cfg.ai_enabled, "zoho": cfg.zoho_enabled,
-                                  "crm": cfg.crm_enabled})
+                                  "crm": cfg.crm_enabled, "version": VERSION, "started": STARTED})
 
     # JWT check only on /api/messages; file links rely on unguessable tokens.
     @web.middleware
