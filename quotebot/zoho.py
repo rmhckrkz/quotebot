@@ -23,6 +23,13 @@ class ZohoError(Exception):
         self.payload = payload
 
 
+class NeedsBooksCustomer(ZohoError):
+    """The CRM account has no linked Zoho Books customer yet: a person decides what to do."""
+    def __init__(self, account_id: str, account_name: str):
+        super().__init__(f"CRM account '{account_name}' has no Zoho Books customer yet.")
+        self.account_id, self.account_name = account_id, account_name
+
+
 class ZohoPartial(ZohoError):
     """A step failed after earlier steps succeeded; `progress` lets the next attempt reuse them."""
     def __init__(self, msg: str, progress: dict):
@@ -209,15 +216,21 @@ class ZohoClient:
             raise
 
     async def find_books_customer(self, http, name: str, account_id: str) -> dict:
-        # The Books customer synced from this CRM account carries its id; that is the exact link Zoho Finance uses.
-        try:
-            d = await self._req(http, "GET", "/contacts", params={"zcrm_account_id": account_id})
-            linked = [c for c in d.get("contacts", []) if str(c.get("zcrm_account_id") or "") == str(account_id)]
-            if linked:
-                return linked[0]
-        except ZohoError:
-            pass
-        return await self.find_customer(http, name)
+        """Only the Books customer synced from this CRM account; never a look-alike name (that picked wrong ones)."""
+        d = await self._req(http, "GET", "/contacts", params={"zcrm_account_id": account_id})
+        rows = d.get("contacts", [])
+        linked = [c for c in rows if str(c.get("zcrm_account_id") or "") == str(account_id)]
+        if linked:
+            return linked[0]
+        if len(rows) == 1:          # the list API filtered by zcrm_account_id but does not echo the field
+            return rows[0]
+        raise NeedsBooksCustomer(account_id, name)
+
+    async def import_books_customer(self, account_id: str) -> str:
+        """Creates the Books customer from the CRM account, linked (needs ZohoBooks.contacts.CREATE)."""
+        async with aiohttp.ClientSession() as http:
+            d = await self._req(http, "POST", f"/crm/account/{account_id}/import")
+        return str((d.get("data") or {}).get("contact_id") or "")
 
     async def create_quote(self, http, subject: str, account_id: str, deal_id: str, valid_till, est, products) -> str:
         tax = [{"name": self.cfg.zoho_crm_tax, "percentage": 15}] if self.cfg.zoho_crm_tax else None
@@ -228,8 +241,10 @@ class ZohoClient:
             if tax:
                 it["Line_Tax"] = tax
             items.append(it)
-        row = {"Subject": subject[:250], "Account_Name": {"id": account_id}, "Deal_Name": {"id": deal_id},
-               "Quote_Stage": "Draft", "Quoted_Items": items}
+        row = {"Subject": subject[:250], "Account_Name": {"id": account_id}, "Quote_Stage": "Draft",
+               "Quoted_Items": items}
+        if deal_id:
+            row["Deal_Name"] = {"id": deal_id}
         if valid_till:
             row["Valid_Till"] = valid_till.isoformat()
         try:
@@ -249,7 +264,8 @@ class ZohoClient:
 
     async def create_all(self, rfq_code: str, req: Request, quote: Quote, est: list[EstimateLine],
                          progress: dict | None = None) -> dict:
-        """CRM Deal -> CRM Products -> Books estimate linked to the Deal -> CRM Quote. Re-runnable after a failure."""
+        """CRM products -> Books estimate for the CRM-linked customer (shows in Zoho Finance) -> CRM Quote.
+        A Deal is created only when ZOHO_CRM_DEAL=1. Re-runnable after a failure: done steps are skipped."""
         p = dict(progress or {})
         p.setdefault("products", {})
         sub = sum(e.rate * e.qty for e in est)
@@ -261,13 +277,17 @@ class ZohoClient:
                 if not p.get("account_id"):
                     acc = await self.find_account(http, req.customer)
                     p["account_id"], p["account_name"] = acc["id"], acc.get("Account_Name", req.customer)
-                if not p.get("deal_id"):
+                if self.cfg.zoho_crm_deal and not p.get("deal_id"):
                     p["deal_id"] = await self.create_deal(http, {"id": p["account_id"]}, title, sub, closing)
                 for e in est:
                     if e.item not in p["products"]:
                         p["products"][e.item] = await self.product_for(http, e)
                 if not p.get("estimate_id"):
-                    cust = await self.find_books_customer(http, p["account_name"], p["account_id"])
+                    if p.get("books_customer_id"):
+                        cust = {"contact_id": p["books_customer_id"], "zcrm_account_id": p["account_id"]}
+                    else:
+                        cust = await self.find_books_customer(http, p["account_name"], p["account_id"])
+                        p["books_customer_id"] = cust["contact_id"]
                     items = []
                     for e in est:
                         it = await self.find_item(http, e.item)
@@ -280,21 +300,23 @@ class ZohoClient:
                             li["tax_id"] = self.cfg.zoho_tax_id
                         items.append(li)
                     body = {"customer_id": cust["contact_id"], "date": date.today().isoformat(),
-                            "zcrm_potential_id": p["deal_id"],
                             "reference_number": f"{rfq_code} / {quote.vendor} {quote.ref}"[:50],
                             "line_items": items, "notes": f"Prepared by QuoteBot from {quote.vendor} quote {quote.ref}."}
+                    if p.get("deal_id"):
+                        body["zcrm_potential_id"] = p["deal_id"]
                     d = await self._req(http, "POST", "/estimates", json=body)
                     e_ = d["estimate"]
                     p["estimate_id"], p["estimate_number"] = e_["estimate_id"], e_.get("estimate_number", "")
-                    if not cust.get("zcrm_account_id"):
-                        p["warning"] = ("The Books customer is not linked to the CRM account, so the estimate may "
-                                        "not show in the Deal's Zoho Finance tab.")
                 if not p.get("quote_id"):
-                    p["quote_id"] = await self.create_quote(http, title, p["account_id"], p["deal_id"],
+                    p["quote_id"] = await self.create_quote(http, title, p["account_id"], p.get("deal_id"),
                                                             quote.valid_until, est, p["products"])
+            except NeedsBooksCustomer as e:
+                e.progress = p
+                raise
             except ZohoError as e:
                 raise ZohoPartial(str(e), p) from e
-        p["deal_url"] = f"{self.crm_web}/tab/Potentials/{p['deal_id']}"
+        if p.get("deal_id"):
+            p["deal_url"] = f"{self.crm_web}/tab/Potentials/{p['deal_id']}"
         p["quote_url"] = f"{self.crm_web}/tab/Quotes/{p['quote_id']}"
         p["estimate_url"] = (f"https://{self.product}.zoho.{self.cfg.zoho_dc}/app/{self.cfg.zoho_org_id}"
                              f"#/quotes/{p['estimate_id']}")

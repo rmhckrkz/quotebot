@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Connects QuoteBot to Zoho Books / Zoho Invoice, and optionally Zoho CRM (Deal + Quote per RFQ).
 # Scopes for Generate Code (one line):
-# ZohoBooks.estimates.CREATE,ZohoBooks.estimates.READ,ZohoBooks.contacts.READ,ZohoBooks.settings.READ,ZohoCRM.modules.accounts.READ,ZohoCRM.modules.deals.CREATE,ZohoCRM.modules.deals.READ,ZohoCRM.modules.products.CREATE,ZohoCRM.modules.products.READ,ZohoCRM.modules.quotes.CREATE,ZohoCRM.modules.quotes.READ,ZohoCRM.settings.fields.READ,ZohoCRM.org.READ
+# ZohoBooks.estimates.CREATE,ZohoBooks.estimates.READ,ZohoBooks.contacts.READ,ZohoBooks.contacts.CREATE,ZohoBooks.settings.READ,ZohoCRM.modules.accounts.READ,ZohoCRM.modules.deals.CREATE,ZohoCRM.modules.deals.READ,ZohoCRM.modules.products.CREATE,ZohoCRM.modules.products.READ,ZohoCRM.modules.quotes.CREATE,ZohoCRM.modules.quotes.READ,ZohoCRM.settings.fields.READ,ZohoCRM.org.READ
 # Run in Azure Cloud Shell from ~/quotebot:
 #   bash deploy/connect-zoho.sh
 # Secrets are typed here (hidden) and go straight into the web app settings; nothing is stored in files.
@@ -86,7 +86,7 @@ read -r -p "Tax ID for 15% VAT [$DEFAULT_TAX]: " TAX; TAX="${TAX:-$DEFAULT_TAX}"
 
 CRM="0"; STAGE=""; CRMTAX=""
 if [ "$PRODUCT" = "books" ]; then
-  read -r -p "Also create a Deal and a Quote in Zoho CRM for every estimate? (y/n) [y]: " YN; YN="${YN:-y}"
+  read -r -p "Also create the Quote in Zoho CRM for every estimate? (y/n) [y]: " YN; YN="${YN:-y}"
   if [ "$YN" = "y" ]; then
     CRMAPI="https://www.zohoapis.$DC/crm/v8"
     ACC="$(curl -s -o /dev/null -w '%{http_code}' -H "$AUTH" "$CRMAPI/Accounts?per_page=1&fields=Account_Name")"

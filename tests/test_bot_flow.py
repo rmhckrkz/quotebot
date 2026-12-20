@@ -235,3 +235,51 @@ def test_team_name_with_nbsp_matches(tmp_path):
     bot.store.set_setting("procurement", ["Mahammad\u00a0Aatif  Tegginmani\u200b"])
     t = FakeTurn([], user=("aad-2", "Mahammad Aatif Tegginmani"))
     assert bot.is_procurement(t)
+
+
+def test_missing_books_customer_asks_then_creates(tmp_path):
+    from quotebot.zoho import NeedsBooksCustomer
+    bot, log = make_bot(tmp_path, approvers="Mohammed Altaieb"), []
+    bot.cfg.zoho_client_id = bot.cfg.zoho_client_secret = bot.cfg.zoho_refresh_token = bot.cfg.zoho_org_id = "x"
+    bot.cfg.zoho_crm = True
+    calls = []
+
+    class FakeZoho:
+        async def search_accounts(self, name):
+            return [{"id": "A9", "Account_Name": "Testing"}]
+
+        async def create_all(self, code, req, quote, est, progress):
+            calls.append(dict(progress))
+            if not progress.get("books_customer_id"):
+                e = NeedsBooksCustomer("A9", "Testing"); e.progress = {**progress, "products": {"x": "P1"}}
+                raise e
+            return {**progress, "estimate_id": "e1", "estimate_number": "EST-1", "estimate_url": "u1",
+                    "quote_id": "q1", "quote_url": "u2"}
+
+        async def import_books_customer(self, account_id):
+            return "BC-77"
+    bot.zoho = FakeZoho()
+
+    req = InFile("r.yaml", (S / "requests/saadeddin_fortinet_coterm.yaml").read_bytes())
+    run(bot.on_message(FakeTurn(log, text="new RFQ", files=[req])))
+    card = log[-1][1]
+    run(bot.on_message(FakeTurn(log, value={**actions(card)["confirm_request"], **inputs(card), "customer": "Testing"},
+                                reply_to="a1")))
+    q = InFile("q.pdf", (S / "quotes/exclusive_fortinet_EXN-NM-FNR-031226-405.pdf").read_bytes())
+    run(bot.on_message(FakeTurn(log, files=[q])))
+    kind, chk = log[-1]
+    if "Margin" not in chk["body"][0]["text"]:
+        ins = {k: ("true" if k.startswith("ack_") else v) for k, v in inputs(chk).items()}
+        run(bot.on_message(FakeTurn(log, value={**actions(chk)["check_continue"], **ins}, reply_to="a4")))
+    margin_card = log[-1][1]
+    ap = actions(margin_card)["margin_approve"]
+    mgr = ("u-2", "Mohammed Altaieb")
+    run(bot.on_message(FakeTurn(log, user=mgr, value={**ap, **inputs(margin_card)}, reply_to="m1")))
+    kind, miss = log[-1]
+    assert kind == "card" and "Customer missing" in miss["body"][0]["text"]
+    cc = actions(miss)["create_customer"]
+    run(bot.on_message(FakeTurn(log, user=mgr, value=cc, reply_to="c1")))
+    assert calls[-1]["books_customer_id"] == "BC-77" and calls[-1]["products"] == {"x": "P1"}
+    with bot.store.session() as s:
+        r = s.get(Rfq, 1)
+        assert r.status == "DRAFT_CREATED" and r.zoho_estimate_number == "EST-1"

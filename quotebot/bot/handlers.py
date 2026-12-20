@@ -83,6 +83,15 @@ def sniff_ext(b: bytes) -> str:
     return ".txt"
 
 
+class _ReplyTo:
+    """Same turn, but card updates go to another card (the margin card instead of the button's card)."""
+    def __init__(self, t, card_id):
+        self._t, self.reply_to_id = t, card_id
+
+    def __getattr__(self, k):
+        return getattr(self._t, k)
+
+
 class Bot:
     def __init__(self, cfg: Config, store: Store, extractor=None, zoho=None, today: Callable[[], date] = date.today):
         self.cfg, self.store, self.ai, self.zoho, self.today = cfg, store, extractor, zoho, today
@@ -143,7 +152,8 @@ class Bot:
         handler = {"confirm_request": self.act_confirm_request, "cancel_rfq": self.act_cancel,
                    "check_continue": self.act_check_continue, "request_revision": self.act_request_revision,
                    "margin_recalc": self.act_margin_recalc, "margin_approve": self.act_margin_approve,
-                   "pick_account": self.act_pick_account}.get(act)
+                   "pick_account": self.act_pick_account, "create_customer": self.act_create_customer,
+                   "customer_myself": self.act_customer_myself}.get(act)
         if not handler:
             return await t.send_text("Unknown action.")
         with self.store.session() as s:
@@ -444,6 +454,36 @@ class Bot:
         include = set((vq.decisions or {}).get("include_extra", []))
         return {e.source.line_no: e.pct for e in build_estimate(res, rules, include_extra=include)}
 
+    async def act_create_customer(self, t: Turn, s, rfq: Rfq, v: dict):
+        meta = dict(rfq.margin or {})
+        prog, pending = dict(meta.get("zoho_progress") or {}), meta.get("pending_approve")
+        if not pending or not prog.get("account_id"):
+            return await t.send_text(f"{rfq.code}: nothing is waiting for a Books customer.")
+        if not (self.is_manager(t) or self.is_procurement(t)):
+            return await t.send_text(f"{t.user_name} is not on the procurement or manager list.")
+        try:
+            cid = await self.zoho.import_books_customer(prog["account_id"])
+        except Exception as e:  # noqa: BLE001
+            log.exception("books import failed")
+            return await t.send_text(f"{rfq.code}: could not create the Books customer from CRM: {e}. "
+                                     "Create it in Zoho (CRM account > Zoho Finance tab), then press Approve again.")
+        prog["books_customer_id"] = cid
+        meta["zoho_progress"] = prog
+        meta.pop("pending_approve", None)
+        rfq.margin = meta
+        s.commit()
+        await t.update_card(t.reply_to_id, cards.missing_customer_card(
+            rfq.id, rfq.code, prog.get("account_name", ""), done=f"Books customer created from CRM by {t.user_name}."))
+        vq = s.get(VendorQuote, int(pending.get("vq", 0)))
+        return await self.act_margin_approve(_ReplyTo(t, vq.margin_card_id if vq else None), s, rfq,
+                                             {**pending, "qb": "margin_approve"})
+
+    async def act_customer_myself(self, t: Turn, s, rfq: Rfq, v: dict):
+        name = ((rfq.margin or {}).get("zoho_progress") or {}).get("account_name", "")
+        await t.update_card(t.reply_to_id, cards.missing_customer_card(
+            rfq.id, rfq.code, name, done=f"{t.user_name} will create the Books customer in Zoho. "
+                                         "When it exists, press Approve on the margin card again."))
+
     async def act_margin_approve(self, t: Turn, s, rfq: Rfq, v: dict):
         vq, res = self._load(s, rfq, v.get("vq"))
         rules, est, pct_all = self._estimate_from_inputs(res, vq, v)
@@ -473,16 +513,22 @@ class Bot:
         result_text = ""
         zoho_progress = None
         if self.zoho and self.cfg.crm_enabled:
-            from ..zoho import ZohoPartial
+            from ..zoho import NeedsBooksCustomer, ZohoPartial
             prev = (rfq.margin or {}).get("zoho_progress") or {}
             try:
                 req = request_from_json(rfq.request_json)
                 p = await self.zoho.create_all(rfq.code, req, quote_from_json(vq.quote_json), est, prev)
                 rfq.zoho_estimate_id, rfq.zoho_estimate_number = p["estimate_id"], p["estimate_number"]
                 zoho_progress = p
-                result_text = (f"Zoho CRM: Deal created ({p['deal_url']}), estimate **{p['estimate_number']}** "
-                               f"in Zoho Finance ({p['estimate_url']}), Quote created ({p['quote_url']}). All drafts."
-                               + (f" Note: {p['warning']}" if p.get("warning") else ""))
+                result_text = (f"Zoho: estimate **{p['estimate_number']}** in Zoho Finance ({p['estimate_url']}) "
+                               f"and CRM Quote ({p['quote_url']})"
+                               + (f", Deal ({p['deal_url']})" if p.get("deal_url") else "") + ". All drafts.")
+            except NeedsBooksCustomer as e:
+                rfq.margin = {**(rfq.margin or {}), "zoho_progress": getattr(e, "progress", prev),
+                              "pending_approve": {k: v[k] for k in v if k != "qb"}}
+                self.store.log(s, rfq, t.user_name, "books_customer_missing", account=e.account_name)
+                s.commit()
+                return await t.send_card(cards.missing_customer_card(rfq.id, rfq.code, e.account_name))
             except Exception as e:  # noqa: BLE001
                 log.exception("zoho failed")
                 if isinstance(e, ZohoPartial):

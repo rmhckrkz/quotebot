@@ -28,6 +28,7 @@ class Config:
     zoho_tax_id: str = field(default_factory=lambda: os.getenv("ZOHO_TAX_ID", ""))             # 15% VAT tax id
     # Zoho CRM: new Deal per RFQ, estimate linked to the Deal (shows in the Zoho Finance tab), CRM Quote
     zoho_crm: bool = field(default_factory=lambda: os.getenv("ZOHO_CRM", "").lower() in ("1", "true", "yes"))
+    zoho_crm_deal: bool = field(default_factory=lambda: os.getenv("ZOHO_CRM_DEAL", "").lower() in ("1", "true", "yes"))
     zoho_deal_stage: str = field(default_factory=lambda: os.getenv("ZOHO_DEAL_STAGE", "Qualification"))
     zoho_deal_pipeline: str = field(default_factory=lambda: os.getenv("ZOHO_DEAL_PIPELINE", ""))
     zoho_crm_tax: str = field(default_factory=lambda: os.getenv("ZOHO_CRM_TAX", ""))          # CRM tax name, e.g. VAT

@@ -195,15 +195,15 @@ def test_zoho_crm_flow_deal_products_estimate_quote():
         return out, est
 
     p, est = asyncio.run(run())
-    assert p["deal_id"] == "D1" and p["estimate_number"] == "QT-000248" and p["quote_id"] == "Q1"
-    assert got["deal"]["Account_Name"] == {"id": "A1"} and got["deal"]["Stage"] == "Qualification"
-    assert got["est"]["zcrm_potential_id"] == "D1" and got["est"]["customer_id"] == "c1"
+    assert "deal_id" not in p and "deal" not in got        # no Deal unless ZOHO_CRM_DEAL=1
+    assert p["estimate_number"] == "QT-000248" and p["quote_id"] == "Q1"
+    assert "zcrm_potential_id" not in got["est"] and got["est"]["customer_id"] == "c1"
     assert p["products"][est[0].item] == "P-existing" and len(got["products"]) == len(est) - 2
     assert p["products"][est[1].item] == "P-dup"
     # v8 failed once, v2 fallback carried Product_Details with the same prices and VAT
     pd = got["quote"]["Product_Details"]
     assert pd[0]["list_price"] == float(est[0].rate) and pd[0]["line_tax"] == [{"name": "VAT", "percentage": 15}]
-    assert got["quote"]["Deal_Name"] == {"id": "D1"} and "warning" not in p and got["est_calls"] == 1
+    assert "Deal_Name" not in got["quote"] and got["quote"]["Account_Name"] == {"id": "A1"} and got["est_calls"] == 1
 
 
 def test_zoho_wrong_org_id_is_corrected():
@@ -236,3 +236,35 @@ def test_zoho_wrong_org_id_is_corrected():
 
     c, org = asyncio.run(run())
     assert c["contact_id"] == "c1" and org == "org2"
+
+
+
+def test_books_customer_missing_is_not_guessed():
+    from quotebot.zoho import NeedsBooksCustomer
+
+    async def token(req):
+        return web.json_response({"access_token": "tok", "expires_in": 3600})
+
+    async def contacts(req):        # no customer linked to A9; a look-alike name exists
+        return web.json_response({"code": 0, "contacts": [] if req.query.get("zcrm_account_id") else
+                                  [{"contact_id": "x", "contact_name": "GCC Electrical Testing Laboratory"}]})
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/oauth/v2/token", token)
+        app.router.add_get("/books/v3/contacts", contacts)
+        port = free_port()
+        r = web.AppRunner(app); await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+        z = ZohoClient(Config(zoho_client_id="i", zoho_client_secret="s", zoho_refresh_token="r", zoho_org_id="o"))
+        z.api, z.accounts = f"http://127.0.0.1:{port}/books/v3", f"http://127.0.0.1:{port}"
+        import aiohttp
+        try:
+            async with aiohttp.ClientSession() as http:
+                await z.find_books_customer(http, "Testing", "A9")
+        except NeedsBooksCustomer as e:
+            return e
+        finally:
+            await r.cleanup()
+
+    e = asyncio.run(run())
+    assert e is not None and e.account_id == "A9"

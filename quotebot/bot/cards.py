@@ -227,3 +227,16 @@ def account_choice_card(rfq_id: int, code: str, typed: str, accounts: list[dict]
     body.append(_t("None of these? Correct the client name on the request card and press Confirm again.",
                    size="Small", isSubtle=True))
     return _card(body, actions)
+
+
+# ---------------------------------------------------------------- missing Books customer
+def missing_customer_card(rfq_id: int, code: str, account: str, done: Optional[str] = None) -> dict:
+    body = _header(code, "Customer missing in Zoho Books", color="Warning")
+    body.append(_t(f"CRM account **{account}** has no Zoho Books customer yet, so the estimate cannot be created "
+                   "for it. What should I do?", size="Small"))
+    if done:
+        body.append(_t(done, color="Good"))
+        return _card(body)
+    return _card(body, [
+        _submit("Create it from CRM now", {"qb": "create_customer", "rfq": rfq_id}, "positive"),
+        _submit("I'll create it myself", {"qb": "customer_myself", "rfq": rfq_id})])
