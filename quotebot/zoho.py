@@ -6,6 +6,7 @@ ZohoBooks.contacts.READ, ZohoBooks.settings.READ (items, taxes).
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import date
 
@@ -80,15 +81,23 @@ class ZohoClient:
         return d
 
     async def find_customer(self, http, name: str) -> dict:
-        d = await self._req(http, "GET", "/contacts", params={"contact_type": "customer", "search_text": name})
+        # search_text is a loose search and can return hundreds of unrelated contacts; filter by name instead.
+        word = max(re.split(r"[^A-Za-z0-9]+", name or ""), key=len, default="") or name
+        d = await self._req(http, "GET", "/contacts", params={"contact_type": "customer",
+                                                              "contact_name_contains": word, "per_page": 200})
         contacts = d.get("contacts", [])
-        exact = [c for c in contacts if name_core(c.get("contact_name", "")) == name_core(name)]
-        pick = exact or contacts
-        if len(pick) != 1:
-            names = ", ".join(c.get("contact_name", "") for c in contacts[:5]) or "none"
-            raise ZohoError(f"customer '{name}' matched {len(contacts)} Zoho contacts ({names}). "
-                            "Fix the client name on the request card to the exact Zoho name.")
-        return pick[0]
+        exact = [c for c in contacts if name_core(c.get("contact_name", "")) == name_core(name)
+                 or name_core(c.get("company_name", "")) == name_core(name)]
+        if len(exact) == 1:
+            return exact[0]
+        close = [c for c in contacts if name_core(name) in name_core(c.get("contact_name", ""))]
+        pick = exact or close
+        if len(pick) == 1:
+            return pick[0]
+        shown = pick or contacts
+        names = "; ".join(c.get("contact_name", "") for c in shown[:6]) or "none"
+        raise ZohoError(f"Zoho Books customer '{name}': {len(pick) or len(contacts)} possible matches ({names}). "
+                        "Link the Books customer to the CRM account (Zoho Finance sync), or make the names identical.")
 
     async def find_item(self, http, sku: str):
         if not sku:
@@ -200,11 +209,14 @@ class ZohoClient:
             raise
 
     async def find_books_customer(self, http, name: str, account_id: str) -> dict:
-        d = await self._req(http, "GET", "/contacts", params={"contact_type": "customer", "search_text": name})
-        contacts = d.get("contacts", [])
-        linked = [c for c in contacts if str(c.get("zcrm_account_id") or "") == str(account_id)]
-        if linked:
-            return linked[0]
+        # The Books customer synced from this CRM account carries its id; that is the exact link Zoho Finance uses.
+        try:
+            d = await self._req(http, "GET", "/contacts", params={"zcrm_account_id": account_id})
+            linked = [c for c in d.get("contacts", []) if str(c.get("zcrm_account_id") or "") == str(account_id)]
+            if linked:
+                return linked[0]
+        except ZohoError:
+            pass
         return await self.find_customer(http, name)
 
     async def create_quote(self, http, subject: str, account_id: str, deal_id: str, valid_till, est, products) -> str:
