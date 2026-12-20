@@ -228,3 +228,10 @@ def test_crm_account_choice(tmp_path):
         assert r.status == "AWAITING_QUOTE" and r.customer == "Ashraq Development Company - Riyadh"
         assert r.margin["zoho_progress"] == {"account_id": "A2", "account_name": "Ashraq Development Company - Riyadh"}
     assert any(x[0] == "update" and "Client set to" in json.dumps(x[2]) for x in log)
+
+
+def test_team_name_with_nbsp_matches(tmp_path):
+    bot = make_bot(tmp_path)
+    bot.store.set_setting("procurement", ["Mahammad\u00a0Aatif  Tegginmani\u200b"])
+    t = FakeTurn([], user=("aad-2", "Mahammad Aatif Tegginmani"))
+    assert bot.is_procurement(t)

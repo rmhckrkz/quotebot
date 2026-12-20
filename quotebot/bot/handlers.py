@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
+import html
 import re
+import unicodedata
 import secrets
 from dataclasses import dataclass, field
 from datetime import date
@@ -410,12 +412,19 @@ class Bot:
                                               floors=self.floors(res, vq)))
 
     # ------------------------------------------------------------ roles
+    @staticmethod
+    def _norm(x: str) -> str:
+        # Teams names can carry non-breaking or zero-width spaces and HTML entities; compare letters only.
+        x = unicodedata.normalize("NFKC", html.unescape(x or ""))
+        x = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", x)
+        return " ".join(x.split()).casefold()
+
     def _people(self, key: str) -> list[str]:
         extra = self.cfg.approvers if key == "approvers" else self.cfg.procurement
-        return [a.strip().lower() for a in (self.store.get_setting(key) or []) + extra if a.strip()]
+        return [self._norm(a) for a in (self.store.get_setting(key) or []) + extra if self._norm(a)]
 
     def _in(self, t: Turn, people: list[str]) -> bool:
-        return t.user_id.lower() in people or t.user_name.lower() in people
+        return self._norm(t.user_id) in people or self._norm(t.user_name) in people
 
     def is_manager(self, t: Turn) -> bool:
         managers = self._people("approvers")
@@ -450,7 +459,10 @@ class Bot:
                 err = (f"{len(below)} line(s) are below the rule % (e.g. {below[0].item} at {below[0].pct:g}% vs rule "
                        f"{floors[below[0].source.line_no]:g}%). A manager must approve: {names}.")
         else:
-            err = f"{t.user_name} is not on the procurement or manager list (type *team* to see it)."
+            log.warning("approve refused: user=%r id=%r procurement=%r managers=%r", t.user_name, t.user_id,
+                        self._people("procurement"), self._people("approvers"))
+            err = (f"{t.user_name} is not on the procurement or manager list (type *team* to see it). "
+                   f"A manager can add this person by ID: *team procurement add {t.user_id}*")
         if err:
             self.store.log(s, rfq, t.user_name, "approve_refused", reason=err)
             s.commit()
@@ -557,7 +569,7 @@ class Bot:
                 return await t.send_text("Only managers can change the team.")
             key = "procurement" if parts[0].lower() == "procurement" else "approvers"
             cur = [x for x in (self.store.get_setting(key) or [])]
-            who = parts[2].strip()
+            who = " ".join(html.unescape(parts[2]).replace("\u00a0", " ").split())
             if parts[1].lower() == "add" and who.lower() not in [c.lower() for c in cur]:
                 cur.append(who)
             if parts[1].lower() == "remove":
