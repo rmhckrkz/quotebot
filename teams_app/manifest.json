@@ -1,7 +1,7 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
   "manifestVersion": "1.25",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "id": "c2aae0b3-0433-4354-aaff-a2f969e55588",
   "developer": {
     "name": "SAT Microsystems",
@@ -15,7 +15,7 @@
   },
   "description": {
     "short": "Checks vendor quotes against client requests and drafts Zoho estimates.",
-    "full": "QuoteBot opens a thread per RFQ in the Procurement channel, reads client requests and vendor quotes, checks them line by line, applies margin rules after approval and creates draft estimates in Zoho."
+    "full": "QuoteBot reads client requests and vendor quotes, checks them line by line, applies margin rules after approval and creates draft estimates in Zoho. Works in a team channel (one thread per RFQ), in group chats and in a personal chat."
   },
   "icons": {
     "color": "color.png",
@@ -28,6 +28,7 @@
       "botId": "c2aae0b3-0433-4354-aaff-a2f969e55588",
       "scopes": [
         "team",
+        "groupChat",
         "personal"
       ],
       "supportsFiles": true,
@@ -36,6 +37,7 @@
         {
           "scopes": [
             "team",
+            "groupChat",
             "personal"
           ],
           "commands": [

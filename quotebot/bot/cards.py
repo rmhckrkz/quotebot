@@ -198,7 +198,7 @@ def margin_card(rfq_id: int, vq_id: int, code: str, est: list[EstimateLine], tot
 # ---------------------------------------------------------------- misc
 def help_text() -> str:
     return ("**QuoteBot** works one thread per RFQ.\n\n"
-            "1. Start a new post in this channel, mention **@QuoteBot**, write *new RFQ* and attach the client request.\n"
+            "1. Mention **@QuoteBot**, write *new RFQ* and attach the client request (in a channel, start a new post per RFQ; in a chat, one RFQ runs at a time).\n"
             "2. Check the lines and confirm.\n"
             "3. When the vendor quote arrives, drop the file in the same thread. The bot checks it against the request.\n"
             "4. Decide on the flagged items, set the margin and approve. The bot creates the draft estimate in Zoho.\n\n"
