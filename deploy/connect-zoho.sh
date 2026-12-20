@@ -61,8 +61,12 @@ import sys, json
 for o in json.load(sys.stdin).get('organizations', []):
     print(f\"  {o['organization_id']}  {o.get('name','')}  ({o.get('currency_code','')})\")"
 DEFAULT_ORG="$(echo "$ORGS" | python3 -c "import sys,json; o=json.load(sys.stdin).get('organizations',[]); print(o[0]['organization_id'] if len(o)==1 else '')")"
-read -r -p "Organization ID to use [$DEFAULT_ORG]: " ORG; ORG="${ORG:-$DEFAULT_ORG}"
-[ -n "$ORG" ] || { echo "No organization chosen."; exit 1; }
+VALID_ORGS="$(echo "$ORGS" | python3 -c "import sys,json; print(' '.join(o['organization_id'] for o in json.load(sys.stdin).get('organizations',[])))")"
+while true; do
+  read -r -p "Organization ID to use (the number in the first column) [$DEFAULT_ORG]: " ORG; ORG="${ORG:-$DEFAULT_ORG}"
+  case " $VALID_ORGS " in *" $ORG "*) [ -n "$ORG" ] && break;; esac
+  echo "  Type one of: $VALID_ORGS"
+done
 
 if [ "$PRODUCT" = "invoice" ]; then
   TAXES="$(curl -s -H "$AUTH" -H "X-com-zoho-invoice-organizationid: $ORG" "$API/settings/taxes")"
