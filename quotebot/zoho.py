@@ -131,8 +131,7 @@ class ZohoClient:
                 items.append(li)
             body = {"customer_id": cust["contact_id"], "date": date.today().isoformat(),
                     "reference_number": f"{req.rfq_id} / {quote.vendor} {quote.ref}"[:50],
-                    "line_items": items,
-                    "notes": f"Prepared by QuoteBot from {quote.vendor} quote {quote.ref}."}
+                    "line_items": items}   # notes print on the PDF: keep Books' defaults
             d = await self._req(http, "POST", "/estimates", json=body)
             e = d["estimate"]
             url = (f"https://{self.product}.zoho.{self.cfg.zoho_dc}/app/{self.cfg.zoho_org_id}"
@@ -301,7 +300,7 @@ class ZohoClient:
                         items.append(li)
                     body = {"customer_id": cust["contact_id"], "date": date.today().isoformat(),
                             "reference_number": f"{rfq_code} / {quote.vendor} {quote.ref}"[:50],
-                            "line_items": items, "notes": f"Prepared by QuoteBot from {quote.vendor} quote {quote.ref}."}
+                            "line_items": items}   # customer notes and terms stay Books' defaults (they print)
                     if p.get("deal_id"):
                         body["zcrm_potential_id"] = p["deal_id"]
                     d = await self._req(http, "POST", "/estimates", json=body)
