@@ -17,7 +17,9 @@ from .pricing import EstimateLine
 
 
 class ZohoError(Exception):
-    pass
+    def __init__(self, msg: str = "", payload=None):
+        super().__init__(msg)
+        self.payload = payload
 
 
 class ZohoPartial(ZohoError):
@@ -118,12 +120,12 @@ class ZohoClient:
                 return {"data": []}
             d = await r.json(content_type=None)
             status = r.status
-        if status >= 400 or not isinstance(d, dict):
-            raise ZohoError(f"CRM {path}: {(d or {}).get('message') or (d or {}).get('code') or d}")
-        rows = d.get("data")
-        if method != "GET" and isinstance(rows, list) and rows and rows[0].get("status") == "error":
+        rows = d.get("data") if isinstance(d, dict) else None
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict) and rows[0].get("status") == "error":
             x = rows[0]
-            raise ZohoError(f"CRM {path}: {x.get('code')} {x.get('message')} {x.get('details') or ''}".strip())
+            raise ZohoError(f"CRM {path}: {x.get('code')} {x.get('message')} {x.get('details') or ''}".strip(), x)
+        if status >= 400 or not isinstance(d, dict):
+            raise ZohoError(f"CRM {path}: {(d or {}).get('message') or (d or {}).get('code') or d}", d)
         return d
 
     @staticmethod
@@ -174,7 +176,15 @@ class ZohoClient:
         row = {"Product_Name": name, "Product_Code": code[:100] if code else None,
                "Description": e.description[:2000], "Unit_Price": float(e.rate), "Product_Active": True}
         row = {k: v for k, v in row.items() if v is not None}
-        return self._created_id(await self._crm(http, "POST", "/Products", json={"data": [row]}))
+        try:
+            return self._created_id(await self._crm(http, "POST", "/Products", json={"data": [row]}))
+        except ZohoError as e:
+            # A product with this name already exists (often without a Product Code): use that one.
+            x = e.payload if isinstance(e.payload, dict) else {}
+            dup = ((x.get("details") or {}).get("duplicate_record") or {}).get("id")
+            if x.get("code") == "DUPLICATE_DATA" and dup:
+                return dup
+            raise
 
     async def find_books_customer(self, http, name: str, account_id: str) -> dict:
         d = await self._req(http, "GET", "/contacts", params={"contact_type": "customer", "search_text": name})

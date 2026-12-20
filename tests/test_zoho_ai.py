@@ -137,7 +137,13 @@ def test_zoho_crm_flow_deal_products_estimate_quote():
         return web.Response(status=204)
 
     async def pcreate(req):
-        got["products"].append((await req.json())["data"][0])
+        row = (await req.json())["data"][0]
+        if not got.get("dup_done"):
+            got["dup_done"] = True
+            return web.json_response({"data": [{"code": "DUPLICATE_DATA", "status": "error", "message": "duplicate data",
+                                                "details": {"api_name": "Product_Name",
+                                                            "duplicate_record": {"id": "P-dup"}}}]}, status=400)
+        got["products"].append(row)
         return web.json_response({"data": [{"status": "success", "details": {"id": f"P{len(got['products'])}"}}]})
 
     async def contacts(req):
@@ -189,7 +195,8 @@ def test_zoho_crm_flow_deal_products_estimate_quote():
     assert p["deal_id"] == "D1" and p["estimate_number"] == "QT-000248" and p["quote_id"] == "Q1"
     assert got["deal"]["Account_Name"] == {"id": "A1"} and got["deal"]["Stage"] == "Qualification"
     assert got["est"]["zcrm_potential_id"] == "D1" and got["est"]["customer_id"] == "c1"
-    assert p["products"][est[0].item] == "P-existing" and len(got["products"]) == len(est) - 1
+    assert p["products"][est[0].item] == "P-existing" and len(got["products"]) == len(est) - 2
+    assert p["products"][est[1].item] == "P-dup"
     # v8 failed once, v2 fallback carried Product_Details with the same prices and VAT
     pd = got["quote"]["Product_Details"]
     assert pd[0]["list_price"] == float(est[0].rate) and pd[0]["line_tax"] == [{"name": "VAT", "percentage": 15}]
